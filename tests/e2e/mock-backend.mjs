@@ -1,0 +1,290 @@
+// Faux serveur Supabase en mémoire, branché sur Playwright (page.route). Imite fidèlement les règles de la
+// base (numérotation, totaux calculés côté serveur, instantané de facture, accusés de lecture…).
+import { randomUUID } from 'node:crypto';
+
+export const MOCK_URL = 'https://mock.supabase.co';
+
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-headers': '*',
+  'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
+  'access-control-expose-headers': '*',
+};
+
+export function createBackend() {
+  const state = {
+    links: new Map(),        // jeton -> { email, kind, used }
+    latest: new Map(),       // email -> dernier jeton valide
+    signups: [],
+    resends: [],
+    rateLimitLinks: false,
+    users: new Map(),        // email -> { id, email }
+    profiles: new Map(),     // id -> profile
+    invoices: [],
+    conversations: [],
+    messages: [],
+    blocks: [],
+    events: [],
+    otpRequests: [],
+    log: [],
+    failNextInvoice: null,
+    offline: false,
+  };
+  const ME = { current: null };
+
+  function ensureUser(email) {
+    if (!state.users.has(email)) {
+      const id = randomUUID();
+      state.users.set(email, { id, email, confirmed: true });
+      state.profiles.set(id, {
+        id, email, first_name: '', display_name: '', shop_name: '', shop_phone: null, phone: null, avatar_url: null,
+        improve_opt_in: true, onboarded: false, is_admin: false, invoice_seq: 0, created_at: new Date().toISOString(),
+      });
+    }
+    return state.users.get(email);
+  }
+
+  function issueLink(email, kind, redirect) {
+    const token = randomUUID();
+    state.links.set(token, { token, email, kind, used: false, redirect });
+    state.latest.set(email, token);   // un nouveau lien invalide les précédents
+    return token;
+  }
+
+  /** Simule le clic sur le lien de l'e-mail : renvoie ce que Supabase ajouterait à l'adresse de redirection. */
+  function clickLink(token, { format = 'hash' } = {}) {
+    const link = state.links.get(token);
+    const err = '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired';
+    if (!link || link.used || state.latest.get(link.email) !== token) return err;
+    if (format === 'token_hash') return `?token_hash=${token}&type=${link.kind}`; // consommé à l'appel /verify
+    link.used = true;
+    const u = ensureUser(link.email); u.confirmed = true;
+    const sess = sessionFor(u);
+    return `#access_token=${sess.access_token}&expires_at=${sess.expires_at}&expires_in=3600&refresh_token=${sess.refresh_token}&token_type=bearer&type=${link.kind}`;
+  }
+
+  const sessionFor = (user) => ({
+    access_token: `tok-${user.id}`, refresh_token: `ref-${user.id}`, expires_in: 3600,
+    expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: 'bearer', user: { id: user.id, email: user.email },
+  });
+
+  const uidFrom = (headers) => {
+    const m = /^Bearer tok-(.+)$/.exec(headers.authorization || '');
+    return m ? m[1] : null;
+  };
+
+  function computeInvoice(body, owner) {
+    const items = body.items.map((i) => ({ name: String(i.name).trim(), qty: Number(i.qty), unit: i.unit || null, unit_price: Math.trunc(i.unit_price), amount: Math.round(Number(i.qty) * i.unit_price) }));
+    const subtotal = items.reduce((s, i) => s + i.amount, 0);
+    const discount = body.discount || 0;
+    const total = subtotal - discount;
+    const advance = body.advance || 0;
+    return { items, subtotal, discount, total, advance, balance: total - advance, client_name: String(body.client_name).trim(), note: body.note ?? null };
+  }
+
+  const conversationView = (c, me) => {
+    const otherId = c.user_a === me ? c.user_b : c.user_a;
+    const o = state.profiles.get(otherId);
+    const msgs = state.messages.filter((m) => m.conversation_id === c.id).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const last = msgs[0];
+    return {
+      conversation_id: c.id, other_id: otherId, other_name: o.display_name || o.shop_name || 'Utilisateur', other_avatar: o.avatar_url,
+      last_kind: last?.kind ?? null, last_body: last?.body ?? null, last_at: last?.created_at ?? c.created_at, last_sender: last?.sender_id ?? null,
+      unread: state.messages.filter((m) => m.conversation_id === c.id && m.sender_id !== me && !m.read_at).length,
+      blocked: state.blocks.some((b) => b.blocker === me && b.blocked === otherId),
+    };
+  };
+
+  async function handle(route) {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    const method = req.method();
+    const headers = req.headers();
+    const reply = (status, body, extra = {}) => route.fulfill({
+      status, headers: { ...CORS, 'content-type': 'application/json', ...extra },
+      body: body === undefined || body === null ? '' : JSON.stringify(body),
+    });
+    if (state.offline) return route.abort('internetdisconnected');
+    if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    let body = null;
+    try { body = req.postData() ? JSON.parse(req.postData()) : null; } catch { body = null; }
+    state.log.push(`${method} ${path}${url.search}`);
+
+    // ---------- Auth (liens e-mail) ----------
+    if (path === '/auth/v1/otp') {
+      const email = String(body.email).toLowerCase();
+      if (state.rateLimitLinks) return reply(429, { error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
+      const u = state.users.get(email);
+      if (!u && body.create_user === false) return reply(422, { error_code: 'otp_disabled', msg: 'Signups not allowed for otp' });
+      state.otpRequests.push(email);
+      issueLink(email, u && u.confirmed ? 'magiclink' : 'signup', url.searchParams.get('redirect_to'));
+      return reply(200, {});
+    }
+    if (path === '/auth/v1/signup') {
+      const email = String(body.email).toLowerCase();
+      if (state.rateLimitLinks) return reply(429, { error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
+      if (!body.password) return reply(422, { error_code: 'weak_password', msg: 'password required' });
+      state.signups.push({ email, password: body.password, redirect: url.searchParams.get('redirect_to') });
+      const existing = state.users.get(email);
+      if (!existing) { ensureUser(email); state.users.get(email).confirmed = false; issueLink(email, 'signup', url.searchParams.get('redirect_to')); }
+      return reply(200, { id: state.users.get(email).id, email, confirmation_sent_at: new Date().toISOString() });
+    }
+    if (path === '/auth/v1/resend') {
+      const email = String(body.email).toLowerCase();
+      if (state.rateLimitLinks) return reply(429, { error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
+      state.resends.push({ email, type: body.type });
+      const u = state.users.get(email);
+      if (u && !u.confirmed) issueLink(email, 'signup', url.searchParams.get('redirect_to'));
+      return reply(200, {});
+    }
+    if (path === '/auth/v1/verify') {
+      const link = state.links.get(body.token_hash);
+      if (!link || link.used || link.token !== state.latest.get(link.email)) return reply(403, { error_code: 'otp_expired', msg: 'Token has expired or is invalid' });
+      link.used = true;
+      const u = ensureUser(link.email); u.confirmed = true;
+      return reply(200, sessionFor(u));
+    }
+    if (path === '/auth/v1/user' && method === 'GET') {
+      const id = uidFrom(headers);
+      const u = [...state.users.values()].find((x) => x.id === id);
+      return u ? reply(200, { id: u.id, email: u.email }) : reply(401, { error_code: 'bad_jwt', msg: 'invalid JWT' });
+    }
+    if (path === '/auth/v1/token') {
+      const id = String(body.refresh_token).replace('ref-', '');
+      const user = [...state.users.values()].find((u) => u.id === id);
+      return user ? reply(200, sessionFor(user)) : reply(400, { error_code: 'refresh_token_not_found' });
+    }
+    if (path === '/auth/v1/logout') return reply(204, null);
+
+    const me = uidFrom(headers);
+    if (!me) return reply(401, { message: 'JWT missing' });
+    ME.current = me;
+
+    // ---------- Profils ----------
+    if (path === '/rest/v1/profiles') {
+      const p = state.profiles.get(me);
+      if (method === 'GET') return reply(200, [p]);
+      if (method === 'PATCH') {
+        const forbidden = ['is_admin', 'invoice_seq', 'email', 'id'].find((k) => k in body);
+        if (forbidden) return reply(403, { message: 'permission denied for table profiles' });
+        Object.assign(p, body); return reply(200, [p]);
+      }
+    }
+
+    // ---------- Factures ----------
+    if (path === '/rest/v1/invoices') {
+      const q = url.searchParams;
+      if (method === 'POST') {
+        if (state.failNextInvoice) { const f = state.failNextInvoice; state.failNextInvoice = null; return reply(f.status, { message: f.message }); }
+        if (body.owner_id !== me) return reply(403, { message: 'forbidden' });
+        const dup = state.invoices.find((i) => i.owner_id === me && i.client_id === body.client_id);
+        if (dup) return reply(201, []);
+        const p = state.profiles.get(me);
+        p.invoice_seq += 1;
+        const row = { id: randomUUID(), owner_id: me, client_id: body.client_id, number: p.invoice_seq, ...computeInvoice(body), issued_on: body.issued_on, source: body.source, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+        state.invoices.push(row);
+        state.events.push({ kind: 'invoice', id: row.id });
+        return reply(201, [row]);
+      }
+      if (method === 'GET') {
+        let rows = state.invoices.filter((i) => i.owner_id === me);
+        const id = q.get('id'); const cid = q.get('client_id');
+        if (id) rows = rows.filter((r) => `eq.${r.id}` === id);
+        if (cid) rows = rows.filter((r) => `eq.${r.client_id}` === cid);
+        rows = [...rows].sort((a, b) => b.created_at.localeCompare(a.created_at));
+        const lt = q.get('created_at'); if (lt?.startsWith('lt.')) rows = rows.filter((r) => r.created_at < lt.slice(3));
+        const lim = Number(q.get('limit') || 1000);
+        return reply(200, rows.slice(0, lim));
+      }
+      if (method === 'PATCH') {
+        const id = (url.searchParams.get('id') || '').replace('eq.', '');
+        const row = state.invoices.find((i) => i.id === id && i.owner_id === me);
+        if (!row) return reply(200, []);
+        Object.assign(row, computeInvoice({ ...row, ...body }));
+        return reply(200, [row]);
+      }
+    }
+
+    // ---------- RPC ----------
+    const rpc = /^\/rest\/v1\/rpc\/(.+)$/.exec(path)?.[1];
+    if (rpc === 'track_event') { state.events.push({ kind: body.p_kind, id: body.p_event_id }); return reply(204, null); }
+    if (rpc === 'my_conversations') {
+      return reply(200, state.conversations.filter((c) => c.user_a === me || c.user_b === me)
+        .map((c) => conversationView(c, me)).filter((v) => v.last_kind || state.conversations.find((c) => c.id === v.conversation_id).created_by === me));
+    }
+    if (rpc === 'find_user_limited') {
+      const q = String(body.p_query).toLowerCase().replace(/\s/g, '');
+      const found = [...state.profiles.values()].filter((p) => p.id !== me && p.onboarded && (p.email === q || p.phone === q));
+      return reply(200, found.map((p) => ({ id: p.id, display_name: p.display_name, shop_name: p.shop_name, avatar_url: p.avatar_url, email_hint: `${p.email[0]}***@${p.email.split('@')[1]}`, via: p.email === q ? 'email' : 'phone' })));
+    }
+    if (rpc === 'open_conversation') {
+      const [a, b] = [me, body.p_other].sort();
+      let c = state.conversations.find((x) => x.user_a === a && x.user_b === b);
+      if (!c) { c = { id: randomUUID(), user_a: a, user_b: b, created_by: me, created_at: new Date().toISOString() }; state.conversations.push(c); }
+      return reply(200, c.id);
+    }
+    if (rpc === 'conversation_info') {
+      const c = state.conversations.find((x) => x.id === body.p_conversation && (x.user_a === me || x.user_b === me));
+      return reply(200, c ? [conversationView(c, me)] : []);
+    }
+    if (rpc === 'mark_read') {
+      state.messages.filter((m) => m.conversation_id === body.p_conversation && m.sender_id !== me && !m.read_at).forEach((m) => { m.read_at = new Date().toISOString(); });
+      return reply(204, null);
+    }
+    if (rpc === 'set_blocked') {
+      state.blocks = state.blocks.filter((b) => !(b.blocker === me && b.blocked === body.p_target));
+      if (body.p_blocked) state.blocks.push({ blocker: me, blocked: body.p_target });
+      return reply(204, null);
+    }
+    if (rpc === 'admin_stats') {
+      if (!state.profiles.get(me).is_admin) return reply(400, { message: 'forbidden' });
+      const series = Array.from({ length: body.p_days }, (_, i) => ({ day: new Date(Date.now() - (body.p_days - 1 - i) * 864e5).toISOString().slice(0, 10), visit: i % 3, install: i === 5 ? 1 : 0, invoice: i % 4 }));
+      return reply(200, { generated_at: new Date().toISOString(), first_event_at: new Date(Date.now() - 40 * 864e5).toISOString(), users_total: state.profiles.size, totals: { visit: 51, install: 1, invoice: 10 }, today: { visit: 1, install: 0, invoice: 0 }, series });
+    }
+    if (rpc === 'delete_my_account') { state.profiles.delete(me); return reply(204, null); }
+    if (rpc === 'submit_corrections') return reply(204, null);
+
+    // ---------- Messages ----------
+    if (path === '/rest/v1/messages') {
+      const q = url.searchParams;
+      if (method === 'GET') {
+        const cid = (q.get('conversation_id') || '').replace('eq.', '');
+        let rows = state.messages.filter((m) => m.conversation_id === cid);
+        const gt = q.get('created_at'); if (gt?.startsWith('gt.')) rows = rows.filter((m) => m.created_at > gt.slice(3));
+        rows = [...rows].sort((a, b) => b.created_at.localeCompare(a.created_at));
+        return reply(200, rows.slice(0, Number(q.get('limit') || 40)));
+      }
+      if (method === 'POST') {
+        const conv = state.conversations.find((c) => c.id === body.conversation_id && (c.user_a === me || c.user_b === me));
+        if (!conv || body.sender_id !== me) return reply(403, { message: 'forbidden' });
+        const dup = state.messages.find((m) => m.sender_id === me && m.client_id === body.client_id);
+        if (dup) return reply(201, []);
+        const row = { id: randomUUID(), read_at: null, created_at: new Date().toISOString(), body: null, voice_path: null, voice_seconds: null, invoice_id: null, invoice_snapshot: null, ...body };
+        if (body.kind === 'invoice') {
+          const inv = state.invoices.find((i) => i.id === body.invoice_id && i.owner_id === me);
+          if (!inv) return reply(404, { message: 'invoice_not_found' });
+          const p = state.profiles.get(me);
+          row.invoice_snapshot = { number: inv.number, client_name: inv.client_name, items: inv.items, subtotal: inv.subtotal, discount: inv.discount, advance: inv.advance, total: inv.total, balance: inv.balance, issued_on: inv.issued_on, note: inv.note, seller_name: p.shop_name || p.display_name, seller_phone: p.shop_phone };
+        }
+        state.messages.push(row);
+        return reply(201, [row]);
+      }
+    }
+
+    return reply(404, { message: `mock: route non gérée ${method} ${path}` });
+  }
+
+  return {
+    state,
+    clickLink,
+    latestLink: (email) => state.latest.get(email),
+    install: async (context) => { await context.route(`${MOCK_URL}/**`, handle); },
+    /** Crée un utilisateur déjà inscrit (pour tester la messagerie). */
+    seedUser(email, profile) {
+      const u = ensureUser(email);
+      Object.assign(state.profiles.get(u.id), { onboarded: true, ...profile });
+      return u;
+    },
+  };
+}

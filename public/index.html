@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Factura — factures par la voix</title>
+  <meta name="description" content="Factura : créez vos factures en parlant, partagez-les et faites-les écouter à vos clients.">
+  <meta name="theme-color" content="#0562d2">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <!-- Politique de sécurité du contenu : aucun script ni style externe, aucune ligne de code injectée.
+       « Trusted Types » interdit toute écriture HTML dynamique (innerHTML) : bloque l'XSS à la racine.
+       Si vous utilisez un domaine Supabase personnalisé, ajoutez-le dans img-src / media-src / connect-src. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: https://*.supabase.co; connect-src 'self' https://*.supabase.co; font-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types factura-sw">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="assets/icons/icon.svg">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Factura">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/screens.css">
+</head>
+<body>
+  <div id="app">
+    <div id="offline" class="offline-bar" hidden role="status"></div>
+    <div id="view" aria-live="polite"></div>
+  </div>
+  <noscript><p style="padding:24px;font-family:sans-serif">Factura nécessite JavaScript.</p></noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

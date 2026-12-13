@@ -1,0 +1,182 @@
+// Point d'entrée : service worker, session, profil, services de fond, routeur.
+import { $, h } from './core/dom.js';
+import { store } from './core/store.js';
+import { toast } from './core/toast.js';
+import { configureRouter, startRouter, navigate } from './core/router.js';
+import { isConfigured, currentSession, onSignedOut, handleAuthRedirect } from './services/auth.js';
+import * as api from './services/api.js';
+import * as kv from './services/kv.js';
+import { startOutboxSync, refreshPending } from './services/outbox.js';
+import { startAnalytics } from './services/analytics.js';
+import { isPinEnabled, removePin } from './services/pin.js';
+import { clearCorrections } from './services/corrections.js';
+import { tabbar } from './ui/components.js';
+import { messageFor } from './core/errors.js';
+
+const view = $('#view');
+const app = $('#app');
+let lastUid = null;
+let servicesStarted = false;
+let tabs;
+
+// ---------- Service worker (hors-ligne + installation) ----------
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  // Trusted Types : seule l'URL './sw.js' est autorisée pour le worker.
+  const policy = window.trustedTypes?.createPolicy('factura-sw', {
+    createScriptURL: (u) => { if (u !== './sw.js') throw new Error('URL de worker refusée'); return u; },
+  });
+  const url = policy ? policy.createScriptURL('./sw.js') : './sw.js';
+  navigator.serviceWorker.register(url).then((reg) => {
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => {
+        if (w.state === 'installed' && navigator.serviceWorker.controller) {
+          toast('Nouvelle version disponible', { duration: 0, action: { label: 'Actualiser', onClick: () => w.postMessage('SKIP_WAITING') } });
+        }
+      });
+    });
+  }).catch(() => {});
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
+}
+
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); store.set('installPrompt', e); });
+window.addEventListener('appinstalled', () => store.set('installPrompt', null));
+
+// ---------- Hors-ligne ----------
+function setupOfflineBar() {
+  const bar = $('#offline');
+  const sync = () => {
+    store.set('online', navigator.onLine);
+    bar.hidden = navigator.onLine;
+    bar.textContent = 'Hors connexion — vos factures seront envoyées au retour du réseau.';
+  };
+  window.addEventListener('online', sync);
+  window.addEventListener('offline', sync);
+  sync();
+}
+
+// ---------- Profil ----------
+export async function loadProfile() {
+  const s = currentSession();
+  if (!s) return null;
+  try {
+    const p = await api.getProfile(s.user.id);
+    if (p) { store.set('profile', p); await kv.set('profile', p); return p; }
+  } catch (e) {
+    if (!e.network && e.status !== 0 && e.status < 500) throw e;
+  }
+  const cached = await kv.get('profile');
+  if (cached && cached.id === s.user.id) { store.set('profile', cached); return cached; }
+  return null;
+}
+
+// ---------- Messages non lus ----------
+let unreadTimer;
+async function pollUnread() {
+  if (!store.get('session') || document.visibilityState !== 'visible' || !navigator.onLine) return;
+  try {
+    const rows = await api.myConversations();
+    store.set('unread', rows.reduce((n, r) => n + Number(r.unread || 0), 0));
+  } catch { /* silencieux */ }
+}
+
+async function afterLogin() {
+  const s = currentSession();
+  if (!s) return;
+  lastUid = s.user.id;
+  try { await loadProfile(); } catch (e) { toast(messageFor(e), { type: 'error' }); }
+  if (!servicesStarted) {
+    servicesStarted = true;
+    startOutboxSync();
+    startAnalytics();
+    unreadTimer = setInterval(pollUnread, 30000);
+    document.addEventListener('visibilitychange', pollUnread);
+  }
+  pollUnread();
+}
+
+onSignedOut(async () => {
+  const uid = lastUid;
+  await kv.clearAll();
+  removePin();
+  if (uid) clearCorrections(uid);
+  store.set('profile', null);
+  store.set('pending', 0);
+  store.set('unread', 0);
+  navigate('/login', { replace: true });
+});
+
+// ---------- Verrouillage par code PIN ----------
+let hiddenAt = 0;
+async function lockNow() {
+  if (!store.get('session') || !isPinEnabled() || store.get('locked')) return;
+  store.set('locked', true);
+  const { showLock } = await import('./screens/lock.js');
+  showLock(() => store.set('locked', false));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+  else if (hiddenAt && Date.now() - hiddenAt > 60000) lockNow();
+});
+
+// ---------- Écran de configuration manquante ----------
+function renderSetup() {
+  view.replaceChildren(h('main', { class: 'screen no-nav setup' },
+    h('div', { class: 'logo small' }, 'FACTURA'),
+    h('h1', { style: { marginTop: '24px' } }, 'Configuration requise'),
+    h('p', { class: 'hint' }, 'Le serveur n’est pas encore relié. Ouvrez le fichier ', h('code', null, 'public/config.js'), ' et renseignez :'),
+    h('ol', null,
+      h('li', null, h('code', null, 'SUPABASE_URL'), ' — l’adresse de votre projet Supabase'),
+      h('li', null, h('code', null, 'SUPABASE_ANON_KEY'), ' — la clé publique « anon »'),
+      h('li', null, 'Exécutez ', h('code', null, 'supabase/migrations/0001_init.sql'), ' dans l’éditeur SQL de Supabase.')),
+    h('p', { class: 'hint', style: { marginTop: '16px' } }, 'Le guide complet est dans README.md.')));
+}
+
+// ---------- Démarrage ----------
+async function boot() {
+  registerServiceWorker();
+  if (!isConfigured()) { renderSetup(); return; }
+  setupOfflineBar();
+
+  // Retour après clic sur le lien reçu par e-mail : à traiter AVANT le routeur (qui renverrait vers /login).
+  const link = await handleAuthRedirect();
+  if (link.error) store.set('authError', link.error);
+
+  tabs = tabbar();
+  tabs.hidden = true;
+  app.append(tabs);
+
+  configureRouter({
+    container: view,
+    guard(route) {
+      const s = store.get('session');
+      const p = store.get('profile');
+      if (!route) return s ? '/home' : '/login';
+      if (route.public) return s ? '/home' : null;
+      if (!s) return '/login';
+      if (p && !p.onboarded && route.path !== '/onboarding') return '/onboarding';
+      if (p?.onboarded && route.path === '/onboarding') return '/home';
+      return null;
+    },
+    onRoute(route) {
+      tabs.hidden = !route.tab;
+      if (route.tab) tabs.setActive(route.tab);
+    },
+  });
+
+  store.on('session', (s) => {
+    if (s && s.user.id !== lastUid) afterLogin().then(() => navigate('/home', { replace: true }));
+  });
+
+  if (currentSession()) {
+    await afterLogin();
+    if (isPinEnabled()) await lockNow();
+  } else {
+    refreshPending();
+  }
+  startRouter();
+}
+
+boot();
