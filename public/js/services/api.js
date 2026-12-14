@@ -111,9 +111,15 @@ export const deleteMyAccount = () => rpc('delete_my_account', {}, { expect: 'non
 
 /** Export des données personnelles (droit d'accès). */
 export async function exportMyData() {
-  const [profile, invoices] = await Promise.all([
+  const [profile, invoices, products] = await Promise.all([
     rest('profiles?select=*'),
     rest('invoices?select=*&order=created_at.asc&limit=5000'),
+    rest('user_products?select=name,unit,aliases,prices,uses,last_used_at&limit=500').catch(() => []),
   ]);
-  return { exported_at: new Date().toISOString(), profile: profile[0], invoices };
+  return { exported_at: new Date().toISOString(), profile: profile[0], invoices, products };
 }
+
+// ---------- Mémoire personnelle des produits (isolée par utilisateur : RLS) ----------
+export const listProducts = () => rest('user_products?select=id,name,unit,aliases,prices,uses,last_used_at&order=last_used_at.desc&limit=500');
+export const rememberProducts = (items) => rpc('remember_products', { p_items: items }, { expect: 'none' });
+export const deleteProduct = (id) => rest(`user_products?id=eq.${id}`, { method: 'DELETE', expect: 'none' });

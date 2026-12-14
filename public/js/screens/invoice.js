@@ -5,12 +5,14 @@ import { store } from '../core/store.js';
 import { toast } from '../core/toast.js';
 import { messageFor } from '../core/errors.js';
 import { computeTotals } from '../core/invoice-math.js';
-import { todayIso } from '../core/format.js';
+import { todayIso, invoiceNumber } from '../core/format.js';
 import { invoiceCard, invoiceView } from '../ui/invoice-card.js';
 import { listenControls, stopAllReaders } from '../ui/listen-controls.js';
 import { openSheet, confirmSheet } from '../ui/components.js';
 import { contactPicker } from '../ui/contact-picker.js';
 import { invoiceToPng, invoiceToText } from '../ui/invoice-image.js';
+import { invoiceToPdfBlob } from '../ui/invoice-pdf.js';
+import { downloadBlob, printInvoice } from '../ui/files.js';
 import { getInvoice, sendMessage } from '../services/api.js';
 import { getOutboxItem, removeFromOutbox, flushOutbox } from '../services/outbox.js';
 import * as kv from '../services/kv.js';
@@ -68,21 +70,35 @@ export default async function invoiceScreen({ params, query, navigate, back }) {
       h('p', { class: 'hint' }, 'Le destinataire pourra l’écouter dans Factura.'),
       picker,
       h('div', { class: 'divider', style: { margin: '14px 0' } }),
-      h('button', { class: 'option', type: 'button', onClick: shareImage }, h('span', { class: 'ic' }, icon('image', { size: 22 })), h('span', null, 'Envoyer en image', h('small', null, 'WhatsApp, SMS, email…'))),
+      h('button', { class: 'option', type: 'button', id: 'share-png', onClick: shareImage }, h('span', { class: 'ic' }, icon('image', { size: 22 })), h('span', null, 'Envoyer en image', h('small', null, 'WhatsApp, SMS, email…'))),
+      h('button', { class: 'option', type: 'button', id: 'share-pdf', onClick: sharePdf }, h('span', { class: 'ic' }, icon('file', { size: 22 })), h('span', null, 'Envoyer en PDF', h('small', null, 'Facture à imprimer'))),
       h('button', { class: 'option', type: 'button', onClick: copyText }, h('span', { class: 'ic' }, icon('copy', { size: 22 })), h('span', null, 'Copier le texte')));
     const sheet = openSheet(content);
   }
 
-  async function shareImage() {
+  const fileName = (ext) => `Facture-${view.number ? invoiceNumber(view.number) : 'brouillon'}-${String(view.client_name || '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '')}.${ext}`;
+
+  async function makeFile(kind) {
+    const blob = kind === 'pdf' ? invoiceToPdfBlob(view) : await invoiceToPng(view);
+    return { blob, file: new File([blob], fileName(kind), { type: kind === 'pdf' ? 'application/pdf' : 'image/png' }) };
+  }
+  async function download(kind) {
     try {
-      const blob = await invoiceToPng(view);
-      const file = new File([blob], `Facture-${view.number || 'x'}.png`, { type: 'image/png' });
+      const { blob, file } = await makeFile(kind);
+      downloadBlob(blob, file.name);
+      toast(kind === 'pdf' ? 'PDF enregistré.' : 'Image enregistrée.', { type: 'success' });
+    } catch { toast('Téléchargement impossible.', { type: 'error' }); }
+  }
+  async function shareFile(kind) {
+    try {
+      const { blob, file } = await makeFile(kind);
       if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: `Facture ${view.client_name}` }); return; }
-      const a = h('a', { href: URL.createObjectURL(blob), download: file.name });
-      document.body.append(a); a.click(); a.remove();
-      toast('Image enregistrée sur votre appareil.', { type: 'success' });
+      downloadBlob(blob, file.name);
+      toast('Fichier enregistré : joignez-le dans WhatsApp ou un message.', { type: 'success' });
     } catch (e) { if (e?.name !== 'AbortError') toast('Partage impossible.', { type: 'error' }); }
   }
+  const shareImage = () => shareFile('png');
+  const sharePdf = () => shareFile('pdf');
 
   async function copyText() {
     try { await navigator.clipboard.writeText(invoiceToText(view)); toast('Texte copié.', { type: 'success' }); }
@@ -103,7 +119,11 @@ export default async function invoiceScreen({ params, query, navigate, back }) {
   const actions = h('div', { class: 'stack', style: { marginTop: '22px' } },
     listenControls(() => view, { perspective: 'own' }),
     h('button', { class: 'btn outline upper', type: 'button', disabled: !!pendingItem, onClick: () => navigate(`/invoice/${row.id}/edit`) }, icon('pencil', { size: 22 }), 'Modifier'),
-    h('button', { class: 'btn upper', type: 'button', onClick: share }, icon('share', { size: 22 }), 'Partager'));
+    h('button', { class: 'btn upper', type: 'button', id: 'share', onClick: share }, icon('share', { size: 22 }), 'Partager'),
+    h('div', { class: 'file-actions' },
+      h('button', { class: 'btn outline small', type: 'button', id: 'dl-png', onClick: () => download('png') }, icon('image', { size: 20 }), 'Image'),
+      h('button', { class: 'btn outline small', type: 'button', id: 'dl-pdf', onClick: () => download('pdf') }, icon('download', { size: 20 }), 'PDF'),
+      h('button', { class: 'btn outline small', type: 'button', id: 'print', onClick: () => printInvoice(view) }, icon('printer', { size: 20 }), 'Imprimer')));
 
   el.replaceChildren(header,
     note ? h('div', { class: 'banner warn' }, icon('wifioff', { size: 20 }), h('span', null, note)) : null,

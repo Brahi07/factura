@@ -21,11 +21,11 @@ export async function invoiceToPng(inv) {
   const items = inv.items || [];
   const measure = document.createElement('canvas').getContext('2d');
   measure.font = `500 28px ${FONT}`;
-  const nameW = 360;
+  const nameW = 330;
   const rowLines = items.map((it) => wrap(measure, it.name, nameW));
   const rowsH = rowLines.reduce((s, l) => s + 44 + (l.length - 1) * 34, 0);
   const extra = (Number(inv.discount) > 0 ? 44 : 0) + (Number(inv.advance) > 0 ? 88 : 0);
-  const H = 420 + rowsH + 220 + extra + 140;
+  const H = 420 + rowsH + 120 + extra + 160;
 
   const scale = 2;
   const c = document.createElement('canvas');
@@ -53,8 +53,8 @@ export async function invoiceToPng(inv) {
   let y = 350;
   ctx.fillStyle = '#6b7587'; ctx.font = `500 21px ${FONT}`;
   ctx.fillText('DÉSIGNATION', PAD, y);
-  ctx.textAlign = 'center'; ctx.fillText('QTÉ', 470, y);
-  ctx.textAlign = 'right'; ctx.fillText('P.U.', 680, y); ctx.fillText('TOTAL', W - PAD, y);
+  ctx.textAlign = 'center'; ctx.fillText('QTÉ', 455, y);
+  ctx.textAlign = 'right'; ctx.fillText('P.U.', 635, y); ctx.fillText('TOTAL', W - PAD, y);
   ctx.textAlign = 'left';
   y += 14; ctx.strokeStyle = '#edf0f5'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(PAD, y); ctx.lineTo(W - PAD, y); ctx.stroke();
   y += 14;
@@ -62,9 +62,9 @@ export async function invoiceToPng(inv) {
   items.forEach((it, i) => {
     ctx.fillStyle = '#1f2a44'; ctx.font = `400 28px ${FONT}`;
     rowLines[i].forEach((ln, k) => ctx.fillText(ln, PAD, y + 28 + k * 34));
-    ctx.textAlign = 'center'; ctx.font = `400 25px ${FONT}`; ctx.fillText(`${formatQty(it.qty)}${it.unit ? ` ${it.unit}` : ''}`, 470, y + 28, 110);
-    ctx.textAlign = 'right'; ctx.fillStyle = '#4b5568'; ctx.font = `400 24px ${FONT}`; ctx.fillText(formatCfa(it.unit_price), 690, y + 28);
-    ctx.fillStyle = '#1f2a44'; ctx.font = `700 27px ${FONT}`; ctx.fillText(formatCfa(it.amount), W - PAD, y + 28);
+    ctx.textAlign = 'center'; ctx.font = `400 25px ${FONT}`; ctx.fillText(`${formatQty(it.qty)}${it.unit ? ` ${it.unit}` : ''}`, 455, y + 28, 100);
+    ctx.textAlign = 'right'; ctx.fillStyle = '#4b5568'; ctx.font = `400 22px ${FONT}`; ctx.fillText(formatCfa(it.unit_price), 635, y + 28);
+    ctx.fillStyle = '#1f2a44'; ctx.font = `700 24px ${FONT}`; ctx.fillText(formatCfa(it.amount), W - PAD, y + 28);
     ctx.textAlign = 'left';
     y += 44 + (rowLines[i].length - 1) * 34;
     ctx.strokeStyle = '#f1f3f8'; ctx.beginPath(); ctx.moveTo(PAD, y); ctx.lineTo(W - PAD, y); ctx.stroke();
@@ -80,7 +80,7 @@ export async function invoiceToPng(inv) {
   };
   right('Sous-total', formatCfa(inv.subtotal));
   if (Number(inv.discount) > 0) right('Remise', `-${formatCfa(inv.discount)}`);
-  right('TOTAL', formatCfa(inv.total), { bold: true, color: '#2f5bd3', size: 44 });
+  right('TOTAL', formatCfa(inv.total), { bold: true, color: '#2f5bd3', size: 40 });
   if (Number(inv.advance) > 0) {
     right('Avance versée', `-${formatCfa(inv.advance)}`);
     right('Reste à payer', formatCfa(inv.balance), { bold: true, color: '#1f2a44', size: 34 });

@@ -7,11 +7,16 @@ import { replaceChildren } from './dom.js';
 
 const ROUTES = [
   { path: '/login', load: () => import('../screens/login.js'), public: true },
+  { path: '/signup', load: () => import('../screens/signup.js'), public: true },
+  { path: '/forgot', load: () => import('../screens/forgot.js'), public: true },
+  { path: '/reset-password', load: () => import('../screens/password.js') },
+  { path: '/password', load: () => import('../screens/password.js') },
   { path: '/onboarding', load: () => import('../screens/onboarding.js') },
   { path: '/home', load: () => import('../screens/home.js'), tab: 'home' },
   { path: '/history', load: () => import('../screens/history.js'), tab: 'history' },
   { path: '/messages', load: () => import('../screens/messages.js'), tab: 'messages' },
   { path: '/profile', load: () => import('../screens/profile.js'), tab: 'profile' },
+  { path: '/products', load: () => import('../screens/products.js') },
   { path: '/new', load: () => import('../screens/new-invoice.js') },
   { path: '/invoice/:id/edit', load: () => import('../screens/new-invoice.js') },
   { path: '/invoice/:id', load: () => import('../screens/invoice.js') },

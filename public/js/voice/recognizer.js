@@ -104,3 +104,25 @@ export class DictationSession {
     this._setState('idle');
   }
 }
+
+/**
+ * Écoute UNE réponse courte (« C'est bon », « Le prix du ciment est 6000 »…).
+ * Renvoie { text } ou { error } ; `cancel()` arrête l'écoute.
+ */
+export function listenOnce({ lang = 'fr-FR', timeoutMs = 12000 } = {}) {
+  let rec = null; let done = false; let finish;
+  const promise = new Promise((resolve) => {
+    finish = (v) => { if (done) return; done = true; clearTimeout(timer); try { rec?.abort(); } catch { /* ignore */ } resolve(v); };
+    if (!SR) { resolve({ error: 'unsupported' }); done = true; return; }
+    rec = new SR();
+    rec.lang = lang; rec.continuous = false; rec.interimResults = false; rec.maxAlternatives = 1;
+    let heard = '';
+    rec.onresult = (ev) => { for (let i = ev.resultIndex; i < ev.results.length; i += 1) if (ev.results[i].isFinal) heard = `${heard} ${ev.results[i][0].transcript}`.trim(); };
+    rec.onerror = (ev) => finish({ error: ev.error === 'no-speech' ? 'silence' : ev.error });
+    rec.onend = () => finish(heard ? { text: heard } : { error: 'silence' });
+    try { rec.start(); } catch { finish({ error: 'start_failed' }); }
+  });
+  const timer = setTimeout(() => finish({ error: 'silence' }), timeoutMs);
+  promise.cancel = () => finish({ error: 'cancelled' });
+  return promise;
+}

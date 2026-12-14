@@ -1,16 +1,13 @@
-# Passage de la connexion par code au lien de confirmation
+# Authentification : e-mail + mot de passe (remplace le code/lien magique)
 
-## Fichiers modifiés
-- `public/js/services/auth.js` : `requestCode`/`verifyCode` supprimés. Ajout de `sendLink` (compte existant : `/otp` avec `create_user:false` ; compte inconnu : `/signup` avec confirmation e-mail et mot de passe aléatoire jetable), `resendLink` (`/resend` pour une inscription non confirmée, sinon nouveau lien magique), `redirectUrl` et `handleAuthRedirect` (retour du lien : `#access_token`, `?token_hash`, `#error`/`?error`, `?code` signalé non pris en charge). Session, rafraîchissement des jetons et déconnexion inchangés.
-- `public/js/screens/login.js` : écran du code supprimé ; e-mail → « Continuer » → message de confirmation, boutons « Renvoyer le lien » (délai 60 s) et « Modifier l'adresse email », états de chargement et erreurs. Affiche les erreurs de lien (expiré, déjà utilisé).
-- `public/js/main.js` : appelle `handleAuthRedirect()` avant le routeur ; le routeur (`router.js`) n'a pas eu besoin de changer.
-- `public/js/core/errors.js` : messages « lien » à la place de « code ».
-- `public/config.js` : `OTP_LENGTH` retiré, `AUTH_REDIRECT_URL` ajouté (vide par défaut = adresse de l'application).
-- `tools/build.mjs` : `_headers` n'est plus pré-chargé par le service worker. `sw.js` régénéré.
-- `tests/e2e/mock-backend.mjs`, `tests/e2e/smoke.mjs` : faux serveur et scénarios adaptés au lien.
-- `README.md`, `docs/SECURITE.md`, `docs/MONTEE-EN-CHARGE.md` : réglages Supabase et fonctionnement.
-Aucun changement du schéma SQL ni des politiques RLS.
+## Fichiers modifiés ou ajoutés
+- `supabase/migrations/0002_signup_full_name.sql` (**nouveau**) : le déclencheur de création de profil lit `full_name` à l'inscription. Aucune table, politique RLS ni donnée existante modifiée. Idempotent.
+- `public/js/services/auth.js` : `signUp`, `resendVerification`, `signIn`, `requestPasswordReset`, `updatePassword`, `checkPassword`, `handleAuthRedirect` (vérification d'adresse + réinitialisation ; `type=recovery` verrouille l'accès à l'écran du nouveau mot de passe). Session persistante, rafraîchissement et déconnexion conservés. Plus de code ni de lien magique.
+- `public/js/screens/login.js` (réécrit), `signup.js`, `forgot.js`, `password.js` (**nouveaux**), `public/js/ui/auth-form.js` (composants communs), `public/css/screens.css` (champ mot de passe).
+- `public/js/core/router.js` : routes `/signup`, `/forgot`, `/reset-password`, `/password`.
+- `public/js/main.js` : retour des liens avant le routeur ; garde « mot de passe à définir » ; **correction d'un défaut** : se reconnecter avec le même compte sans recharger la page ne redirigeait pas.
+- `public/js/screens/onboarding.js` : prénom/nom préremplis depuis le nom complet. `profile.js` : rubrique « Mot de passe ». `core/errors.js`, `public/config.js` (`AUTH_REDIRECT_URL`).
+- `tests/` : faux serveur et scénarios E2E, test SQL n°28 ; `tests/sql/run.sh` applique 0002.
 
 ## Réglages Supabase
-Authentication → URL Configuration : **Site URL** = adresse de l'application (ex. `https://votre-app.vercel.app/`) ; **Redirect URLs** : la même adresse (+ `http://localhost:8080/` pour les essais).
-Authentication → Providers → Email : « Confirm email » **activé**. Modèles « Confirm signup » et « Magic Link » par défaut conservés.
+Voir README, étapes 2 à 6 : migration 0002 ; **Confirm email activé** ; Site URL et Redirect URLs ; modèles « Confirm signup » et « Reset Password » par défaut ; SMTP personnalisé avant la production.

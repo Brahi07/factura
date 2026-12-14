@@ -3,7 +3,7 @@
 ## Couches de protection
 | Couche | Mesure |
 |---|---|
-| Authentification | Lien e-mail à usage unique (1 h), jetons vérifiés par le serveur et retirés de l'adresse, jeton de rafraîchissement rotatif, pas de mot de passe à voler |
+| Authentification | E-mail + mot de passe (haché par Supabase), adresse vérifiée une fois à l'inscription, aucun accès sans vérification, jetons vérifiés par le serveur et retirés de l'adresse, jeton de rafraîchissement rotatif, limites d'essais côté Supabase |
 | Base de données | RLS activée partout, refus par défaut, droits par colonne, rôle admin non modifiable par le client |
 | Intégrité métier | Numéro de facture, totaux et capture (snapshot) des messages calculés **côté serveur** par triggers |
 | Abus | Limitation de débit serveur (erreur 429), blocage d'utilisateurs, recherche de contact par e-mail/téléphone exact uniquement, e-mail masqué |

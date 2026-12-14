@@ -54,7 +54,7 @@ test('normalisation des chiffres', () => {
 test('dictée : exemple de la page de création', () => {
   const r = parseDictation('Fais une facture pour Ibrahim. Il a acheté 20 sacs de ciment à 5500 francs.');
   assert.equal(r.client, 'Ibrahim');
-  assert.deepEqual(r.items, [{ name: 'sacs de ciment', qty: 20, unit: null, unit_price: 5500 }]);
+  assert.deepEqual(r.items, [{ name: 'sacs de ciment', qty: 20, unit: 'sacs', unit_price: 5500, heard: 'sacs de ciment' }]);
   assert.deepEqual(r.warnings, []);
 });
 
@@ -63,7 +63,8 @@ test('dictée : plusieurs lignes en toutes lettres (facture FAC-0008)', () => {
   assert.equal(r.client, 'Musa');
   assert.deepEqual(r.items.map((i) => [i.name, i.qty, i.unit_price]), [
     ['sacs de ciment', 20, 5500], ['pots de peinture', 100, 4500],
-    ['paquets de clous', 200, 1500], ['mètres de fil électrique', 100, 150]]);
+    ['paquets de clous', 200, 1500], ['fil électrique', 100, 150]]);
+  assert.equal(r.items[3].unit, 'mètres'); // mesure : unité à part, le nom reste le produit
   const total = r.items.reduce((s, i) => s + i.qty * i.unit_price, 0);
   assert.equal(total, 875000);
 });
@@ -71,7 +72,8 @@ test('dictée : plusieurs lignes en toutes lettres (facture FAC-0008)', () => {
 test('dictée : article, quantité implicite, remise et avance', () => {
   const r = parseDictation('Facture pour awa sore, il a pris du riz à 15 000 francs et 3 bidons d\'huile à 8 000 francs avec une remise de 2 000 et une avance de 10 000');
   assert.equal(r.client, 'Awa Sore');
-  assert.deepEqual(r.items.map((i) => [i.name, i.qty, i.unit_price]), [['riz', 1, 15000], ['bidons d\'huile', 3, 8000]]);
+  assert.deepEqual(r.items.map((i) => [i.name, i.qty, i.unit_price]), [['riz', null, 15000], ['bidons d\'huile', 3, 8000]]);
+  assert.deepEqual(r.issues, [{ code: 'qty', index: 0 }]); // « du riz » : quantité non dite, jamais inventée
   assert.equal(r.discount, 2000);
   assert.equal(r.advance, 10000);
 });
@@ -82,7 +84,8 @@ test('dictée : sans « facture pour » et quantités décimales', () => {
   assert.deepEqual(a.items.map((i) => [i.name, i.qty, i.unit_price]), [['sacs de riz', 2, 15000]]);
   const b = parseDictation('Facture pour Issa, 2,5 kilos de sucre à 800 francs');
   assert.equal(b.items[0].qty, 2.5);
-  assert.equal(b.items[0].name, 'kilos de sucre');
+  assert.equal(b.items[0].name, 'sucre');
+  assert.equal(b.items[0].unit, 'kilos');
   const c = parseDictation('facture pour Issa un sac de sucre à vingt-cinq mille');
   assert.deepEqual(c.items.map((i) => [i.name, i.qty, i.unit_price]), [['sac de sucre', 1, 25000]]);
 });

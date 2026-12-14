@@ -31,6 +31,18 @@ begin
     raise exception 'ECHEC [%] : obtenu %, attendu %', p_label, p_actual, p_expected;
   end if;
 end $$;
+create function testh.assert_eq(p_label text, p_actual text, p_expected text) returns void language plpgsql as $$
+begin
+  if p_actual is distinct from p_expected then
+    raise exception 'ECHEC [%] : obtenu %, attendu %', p_label, p_actual, p_expected;
+  end if;
+end $$;
+create function testh.assert_eq(p_label text, p_actual boolean, p_expected boolean) returns void language plpgsql as $$
+begin
+  if p_actual is distinct from p_expected then
+    raise exception 'ECHEC [%] : obtenu %, attendu %', p_label, p_actual, p_expected;
+  end if;
+end $$;
 grant execute on all functions in schema testh to anon, authenticated;
 
 -- Trois utilisateurs : alice (admin), bob, carol
@@ -332,5 +344,66 @@ select format('select 1 from public.find_user_limited(%L);', 'n' || i || '@examp
 \o
 \set ON_ERROR_STOP on
 select testh.expect_fail($$select * from public.find_user_limited('x@example.com')$$, 'rate_limited');
+
+-- ---------------------------------------------------------------------------
+\echo '28. Inscription : nom complet enregistré dans le profil ; anciens profils intacts'
+reset role;
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('dddddddd-0000-0000-0000-000000000004', 'Dina@Example.com', '{"full_name": "  Dina   Kaboré\u0007 "}'),
+  ('eeeeeeee-0000-0000-0000-000000000005', 'eve@example.com', null),
+  ('ffffffff-0000-0000-0000-000000000006', 'fay@example.com', ('{"full_name": "' || repeat('x', 300) || '"}')::jsonb);
+select testh.assert_eq('nom complet', (select display_name from public.profiles where email = 'dina@example.com'), 'Dina   Kaboré');
+select testh.assert_eq('prénom', (select first_name from public.profiles where email = 'dina@example.com'), 'Dina');
+select testh.assert_eq('sans métadonnées : profil créé, nom vide', (select display_name from public.profiles where email = 'eve@example.com'), ''::text);
+select testh.assert_eq('nom trop long tronqué', (select char_length(display_name) from public.profiles where email = 'fay@example.com'), 100);
+select testh.assert_eq('profil non onboardé', (select onboarded from public.profiles where email = 'dina@example.com'), false);
+select testh.assert_eq('anciens profils inchangés', (select display_name from public.profiles where email = 'alice@example.com'), 'Alice A'::text);
+
+-- ---------------------------------------------------------------------------
+\echo '29. Mémoire des produits : isolation entre utilisateurs, écriture contrôlée'
+reset role;
+insert into auth.users (id, email) values
+  ('a1a1a1a1-0000-0000-0000-000000000011', 'pa@example.com'),
+  ('b2b2b2b2-0000-0000-0000-000000000022', 'pb@example.com'),
+  ('c3c3c3c3-0000-0000-0000-000000000033', 'pc@example.com');
+set role authenticated;
+select testh.as_user('a1a1a1a1-0000-0000-0000-000000000011');
+select public.remember_products('[{"name":"Sacs de ciment","unit":"sacs","price":5500,"heard":"sacs de simon"},{"name":"fer de 12","price":4500}]'::jsonb);
+select public.remember_products('[{"name":"sacs de CIMENT","price":6000,"heard":"sac de simon"},{"name":"sacs de ciment","price":5500}]'::jsonb);
+select testh.assert_eq('alice : 2 produits', (select count(*) from public.user_products), 2);
+select testh.assert_eq('même produit (accents/majuscules) : fusionné, utilisations comptées', (select uses from public.user_products where name_key = 'sacs de ciment'), 3::bigint);
+select testh.assert_eq('derniers prix distincts, le plus récent d''abord', (select prices::text from public.user_products where name_key = 'sacs de ciment'), '{5500,6000}');
+select testh.assert_eq('façons de prononcer mémorisées', (select cardinality(aliases) from public.user_products where name_key = 'sacs de ciment'), 2);
+select testh.assert_eq('unité conservée', (select unit from public.user_products where name_key = 'sacs de ciment'), 'sacs');
+select testh.as_user('b2b2b2b2-0000-0000-0000-000000000022');
+select testh.assert_eq('bob ne voit aucun produit d''alice', (select count(*) from public.user_products), 0);
+select public.remember_products('[{"name":"sacs de ciment","price":9999}]'::jsonb);
+select testh.assert_eq('bob a sa propre ligne', (select count(*) from public.user_products), 1);
+select testh.assert_eq('prix de bob indépendants', (select prices::text from public.user_products), '{9999}');
+delete from public.user_products where name_key = 'fer de 12';
+select testh.as_user('a1a1a1a1-0000-0000-0000-000000000011');
+select testh.assert_eq('bob ne peut pas supprimer les produits d''alice', (select count(*) from public.user_products), 2);
+select testh.assert_eq('prix d''alice intacts', (select prices::text from public.user_products where name_key = 'sacs de ciment'), '{5500,6000}');
+select testh.expect_fail($$insert into public.user_products (owner_id, name, name_key) values ('a1a1a1a1-0000-0000-0000-000000000011', 'x', 'x')$$, 'permission denied');
+select testh.expect_fail($$update public.user_products set name = 'pirate'$$, 'permission denied');
+select testh.expect_fail($$select public.remember_products('{"a":1}'::jsonb)$$, 'invalid_items');
+select public.remember_products('[{"name":"   "},{"name":"12345"},{"name":"riz","price":-5},{"name":"riz","price":"abc"}]'::jsonb);
+select testh.assert_eq('noms vides ou numériques ignorés ; prix invalides ignorés', (select count(*) from public.user_products), 3);
+select testh.assert_eq('riz sans prix valide', (select cardinality(prices) from public.user_products where name_key = 'riz'), 0);
+delete from public.user_products where name_key = 'riz';
+select testh.assert_eq('alice supprime son produit', (select count(*) from public.user_products), 2);
+reset role;
+set role anon;
+select testh.expect_fail($$select public.remember_products('[]'::jsonb)$$, 'permission denied');
+select testh.expect_fail($$select * from public.user_products$$, 'permission denied');
+reset role;
+-- plafond de 500 produits par commerçant
+insert into public.user_products (owner_id, name, name_key)
+  select 'c3c3c3c3-0000-0000-0000-000000000033', 'p' || g, 'p' || g from generate_series(1, 500) g;
+set role authenticated;
+select testh.as_user('c3c3c3c3-0000-0000-0000-000000000033');
+select public.remember_products('[{"name":"produit en trop"}]'::jsonb);
+select testh.assert_eq('plafond de 500 produits', (select count(*) from public.user_products), 500);
+reset role;
 
 \echo 'TOUS LES TESTS SQL SONT PASSÉS'

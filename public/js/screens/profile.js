@@ -10,6 +10,7 @@ import { updateProfile, uploadAvatar, deleteAvatarFile, exportMyData, deleteMyAc
 import { currentUser, signOut } from '../services/auth.js';
 import { isPinEnabled, setPin, removePin, validPinFormat } from '../services/pin.js';
 import config from '../../config.js';
+import { frenchVoices, getVoicePref, setVoicePref, say } from '../voice/speak.js';
 
 async function resizeToSquareJpeg(file, size = 256) {
   const bmp = await createImageBitmap(file);
@@ -132,6 +133,19 @@ export default async function profileScreen({ navigate }) {
     });
   }
 
+  // Voix de lecture : une seule voix pour la confirmation, la lecture des factures et la conversation
+  const voiceSel = h('select', { class: 'input', id: 'voice-select', 'aria-label': 'Voix de lecture' });
+  const fillVoices = () => {
+    const pref = getVoicePref();
+    voiceSel.replaceChildren(h('option', { value: '' }, 'Voix automatique'), ...frenchVoices().map((v) => h('option', { value: v.name, selected: v.name === pref.name }, `${v.name}${v.localService ? '' : ' (en ligne)'}`)));
+  };
+  fillVoices();
+  if (typeof speechSynthesis !== 'undefined') speechSynthesis.addEventListener?.('voiceschanged', fillVoices);
+  const rateSel = h('select', { class: 'input', id: 'voice-rate', 'aria-label': 'Vitesse' },
+    ...[['0.8', 'Lente'], ['0.92', 'Normale'], ['1.05', 'Rapide']].map(([v, l]) => h('option', { value: v, selected: Number(v) === (getVoicePref().rate || 0.92) }, l)));
+  const saveVoice = () => setVoicePref({ name: voiceSel.value || null, rate: rateSel.value });
+  voiceSel.addEventListener('change', saveVoice); rateSel.addEventListener('change', saveVoice);
+
   const installEv = store.get('installPrompt');
 
   const el = h('main', { class: 'screen' },
@@ -146,10 +160,19 @@ export default async function profileScreen({ navigate }) {
     name.el, phone.el, err, saveBtn,
     h('hr', { class: 'divider' }),
     h('div', { class: 'section-title' }, 'Sécurité'),
+    h('div', { class: 'set-row' },
+      h('div', null, h('h3', null, 'Mot de passe'), h('p', null, 'Définissez ou changez votre mot de passe de connexion.')),
+      h('a', { class: 'btn small outline', href: '#/password', style: { textDecoration: 'none' } }, 'Modifier')),
     pinSlot,
     h('div', { class: 'stack', style: { marginTop: '16px' } },
-      h('button', { class: 'btn outline', type: 'button', onClick: async () => { if (await confirmSheet({ title: 'Se déconnecter ?', text: 'Vous devrez saisir un nouveau code reçu par email.', confirmLabel: 'Se déconnecter' })) await signOut(); } }, icon('log-out', { size: 22 }), 'Se déconnecter'),
+      h('button', { class: 'btn outline', type: 'button', onClick: async () => { if (await confirmSheet({ title: 'Se déconnecter ?', text: 'Vous devrez vous reconnecter avec votre email et votre mot de passe.', confirmLabel: 'Se déconnecter' })) await signOut(); } }, icon('log-out', { size: 22 }), 'Se déconnecter'),
       h('button', { class: 'btn danger-outline', type: 'button', onClick: async () => { if (await confirmSheet({ title: 'Déconnecter tous les appareils ?', text: 'Utile si vous avez perdu votre téléphone.', confirmLabel: 'Tout déconnecter', danger: true })) await signOut({ everywhere: true }); } }, icon('shield', { size: 22 }), 'Déconnecter tous mes appareils')),
+    h('hr', { class: 'divider' }),
+    h('div', { class: 'section-title' }, 'Voix et produits'),
+    h('div', { class: 'field' }, h('label', { for: 'voice-select' }, 'Voix de lecture'), voiceSel),
+    h('div', { class: 'two' }, h('div', { class: 'field' }, h('label', { for: 'voice-rate' }, 'Vitesse'), rateSel),
+      h('div', { class: 'field' }, h('label', null, ' '), h('button', { class: 'btn outline small', type: 'button', id: 'voice-test', onClick: () => { saveVoice(); say('Bonjour, voici ma voix. Total : cent dix mille francs.'); } }, icon('volume', { size: 20 }), 'Écouter'))),
+    h('a', { class: 'btn outline', href: '#/products', style: { textDecoration: 'none' } }, icon('box', { size: 22 }), 'Mes produits'),
     h('hr', { class: 'divider' }),
     h('div', { class: 'set-row' },
       h('div', null, h('h3', null, 'Aider à améliorer FACTURA'), h('p', null, 'Partage anonyme des prononciations de produits que vous avez corrigées plusieurs fois. Jamais vos clients, prix, factures ni votre numéro.')),

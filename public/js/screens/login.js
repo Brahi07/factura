@@ -1,103 +1,71 @@
-// Connexion par lien de confirmation : email -> lien reçu par e-mail -> clic -> appareil connecté.
-// Le retour après le clic est traité au démarrage (main.js) ; si l'utilisateur ouvre le lien dans un autre onglet,
-// cet écran se ferme tout seul dès que la session apparaît (synchronisation entre onglets).
+// Connexion : e-mail + mot de passe. Aucun e-mail n'est envoyé à la connexion.
 import { h } from '../core/dom.js';
-import { icon } from '../core/icons.js';
 import { isEmail } from '../core/format.js';
 import { messageFor } from '../core/errors.js';
 import { store } from '../core/store.js';
-import { sendLink, resendLink } from '../services/auth.js';
+import { signIn, resendVerification } from '../services/auth.js';
+import { field, spinnerButton, authLayout, linkButton } from '../ui/auth-form.js';
 
-const RESEND_SECONDS = 60;
-
-export default async function login() {
-  let email = '';
-  let mode = 'magiclink';
-  let timer = null;
-  let cooldown = 0;
+export default async function login({ navigate }) {
   const root = h('main', { class: 'screen no-nav' });
-
-  // Message laissé par le traitement du lien (expiré, déjà utilisé…)
+  const notice = store.get('authNotice') || '';
   const linkError = store.get('authError') || '';
-  store.set('authError', null);
+  store.set('authNotice', null); store.set('authError', null);
 
-  const stopTimer = () => { clearInterval(timer); timer = null; };
+  const email = field('email', 'Adresse email', {
+    type: 'email', autocomplete: 'username', inputmode: 'email', autocapitalize: 'none', spellcheck: 'false',
+    placeholder: 'vous@exemple.com', required: true, maxlength: 254,
+  });
+  const password = field('password', 'Mot de passe', { type: 'password', autocomplete: 'current-password', required: true, maxlength: 72 }, { toggle: true });
+  const btn = spinnerButton('Se connecter');
+  const formError = h('p', { class: 'form-error', role: 'alert' }, linkError);
+  const extra = h('div', { class: 'auth-links' });
+  let unverifiedEmail = '';
 
-  function startCooldown() {
-    cooldown = RESEND_SECONDS;
-    stopTimer();
-    timer = setInterval(() => {
-      cooldown -= 1;
-      const b = root.querySelector('[data-resend]');
-      if (b) {
-        b.disabled = cooldown > 0;
-        b.textContent = cooldown > 0 ? `Renvoyer le lien (${cooldown} s)` : 'Renvoyer le lien';
+  function showResend() {
+    const status = h('p', { class: 'hint', role: 'status', style: { textAlign: 'center' } });
+    extra.replaceChildren(
+      linkButton('Renvoyer l’e-mail de vérification', async (e) => {
+        e.currentTarget.disabled = true;
+        try { await resendVerification(unverifiedEmail); status.textContent = 'E-mail de vérification renvoyé. Consultez votre boîte e-mail.'; }
+        catch (ex) { status.textContent = messageFor(ex); e.currentTarget.disabled = false; }
+      }), status);
+  }
+
+  const form = h('form', {
+    novalidate: true,
+    onSubmit: async (e) => {
+      e.preventDefault();
+      formError.textContent = ''; extra.replaceChildren();
+      const em = email.input.value.trim().toLowerCase();
+      if (!isEmail(em)) { email.fail('Saisissez une adresse email valide.'); return; }
+      if (!password.input.value) { password.fail('Saisissez votre mot de passe.'); return; }
+      btn.busy();
+      try {
+        await signIn(em, password.input.value);
+        // la session est publiée : main.js redirige vers l'accueil (ou l'onboarding)
+      } catch (ex) {
+        btn.idle();
+        password.input.value = '';
+        if (ex.code === 'email_not_confirmed') { unverifiedEmail = em; formError.textContent = messageFor(ex); showResend(); }
+        else if (ex.code === 'invalid_credentials' || ex.status === 400) {
+          formError.textContent = messageFor({ code: 'invalid_credentials' });
+          extra.replaceChildren(h('p', { class: 'hint', style: { textAlign: 'center' } }, 'Vous aviez déjà un compte avant la mise à jour ? Utilisez « Mot de passe oublié » pour choisir votre mot de passe : vos factures sont conservées.'));
+        } else formError.textContent = messageFor(ex);
       }
-      if (cooldown <= 0) stopTimer();
-    }, 1000);
-  }
-
-  function renderEmail(message = '') {
-    stopTimer();
-    const input = h('input', {
-      class: 'input', type: 'email', name: 'email', id: 'email', autocomplete: 'email', inputmode: 'email',
-      autocapitalize: 'none', spellcheck: 'false', placeholder: 'vous@exemple.com', required: true, maxlength: 254, value: email,
-    });
-    const err = h('p', { class: 'error-text', role: 'alert' }, message);
-    const btn = h('button', { class: 'btn', type: 'submit' }, 'Continuer');
-    const form = h('form', {
-      novalidate: true,
-      onSubmit: async (e) => {
-        e.preventDefault();
-        email = input.value.trim().toLowerCase();
-        if (!isEmail(email)) { err.textContent = 'Saisissez une adresse email valide.'; input.classList.add('invalid'); return; }
-        err.textContent = ''; btn.disabled = true; btn.replaceChildren(h('span', { class: 'spinner' }));
-        try {
-          mode = await sendLink(email);
-          startCooldown(); renderSent();
-        } catch (ex) {
-          err.textContent = messageFor(ex);
-          btn.disabled = false; btn.replaceChildren('Continuer');
-        }
-      },
     },
-    h('div', { class: 'field' }, h('label', { for: 'email' }, 'Votre adresse email'), input, err),
-    btn);
-    root.replaceChildren(h('div', { class: 'auth' },
-      h('div', { class: 'logo' }, 'FACTURA'),
-      h('h1', null, 'Bienvenue 👋'),
-      h('p', { class: 'lead' }, 'Entrez votre adresse email. Nous vous envoyons un lien de confirmation pour vous connecter. Pas de mot de passe à retenir.'),
-      form,
-      h('p', { class: 'legal' }, 'Votre appareil reste connecté. Vos factures sont privées et protégées.')));
-    input.focus();
-  }
+  }, email.el, password.el, formError, btn.el);
 
-  function renderSent(msg = '') {
-    const err = h('p', { class: 'error-text', role: 'alert', style: { textAlign: 'center', minHeight: '22px' } }, msg);
-    const ok = h('p', { class: 'hint', role: 'status', style: { textAlign: 'center', minHeight: '22px' } });
-    const resend = h('button', {
-      class: 'link-btn', type: 'button', 'data-resend': '', disabled: cooldown > 0,
-      onClick: async () => {
-        resend.disabled = true; err.textContent = ''; ok.textContent = '';
-        try {
-          mode = await resendLink(email, mode);
-          startCooldown(); ok.textContent = 'Un nouveau lien vient d’être envoyé.';
-        } catch (ex) { err.textContent = messageFor(ex); resend.disabled = false; }
-      },
-    }, cooldown > 0 ? `Renvoyer le lien (${cooldown} s)` : 'Renvoyer le lien');
-
-    root.replaceChildren(h('div', { class: 'auth' },
-      h('div', { class: 'logo' }, 'FACTURA'),
-      h('h1', null, 'Vérifiez votre boîte e-mail'),
-      h('div', { class: 'sent-to' }, icon('mail', { size: 22 }), h('span', null, email)),
-      h('p', { class: 'lead' }, 'Un lien de confirmation vient de vous être envoyé. Consultez votre boîte e-mail et cliquez sur ce lien pour accéder à FACTURA.'),
-      err, ok,
-      h('div', { style: { display: 'grid', justifyItems: 'center', marginTop: '10px' } },
-        resend,
-        h('button', { class: 'link-btn', type: 'button', onClick: () => renderEmail() }, 'Modifier l’adresse email')),
-      h('p', { class: 'legal' }, 'Le lien est valable 1 heure et ne s’utilise qu’une fois. Pensez à vérifier vos courriers indésirables.')));
-  }
-
-  renderEmail(linkError);
-  return { el: root, destroy: stopTimer };
+  root.replaceChildren(authLayout(
+    h('h1', null, 'Bon retour 👋'),
+    h('p', { class: 'lead' }, 'Connectez-vous avec votre adresse email et votre mot de passe.'),
+    notice ? h('div', { class: 'notice', role: 'status' }, notice) : null,
+    form,
+    extra,
+    h('div', { class: 'auth-links' },
+      linkButton('Mot de passe oublié ?', () => navigate('/forgot')),
+      linkButton('Pas encore de compte ? S’inscrire', () => navigate('/signup'))),
+    h('p', { class: 'legal' }, 'Votre appareil reste connecté. Vos factures sont privées et protégées.')));
+  queueMicrotask(() => email.input.focus());
+  return { el: root };
 }

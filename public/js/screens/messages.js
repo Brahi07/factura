@@ -76,7 +76,7 @@ export default async function messages({ navigate }) {
       actions: [
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Réglages', onClick: () => navigate('/profile') }, icon('settings', { size: 26 })),
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Se déconnecter', onClick: async () => {
-          if (await confirmSheet({ title: 'Se déconnecter ?', text: 'Vous devrez saisir un nouveau code reçu par email.', confirmLabel: 'Se déconnecter' })) await signOut();
+          if (await confirmSheet({ title: 'Se déconnecter ?', text: 'Vous devrez vous reconnecter avec votre email et votre mot de passe.', confirmLabel: 'Se déconnecter' })) await signOut();
         } }, icon('log-out', { size: 26 })),
       ],
     }),

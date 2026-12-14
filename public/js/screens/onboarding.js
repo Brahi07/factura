@@ -13,8 +13,10 @@ export default async function onboarding({ navigate }) {
     const input = h('input', { class: 'input', id, name: id, ...props });
     return { input, el: h('div', { class: 'field' }, h('label', { for: id }, label), input) };
   };
-  const first = field('first', 'Prénom', { autocomplete: 'given-name', maxlength: 60, required: true });
-  const last = field('last', 'Nom', { autocomplete: 'family-name', maxlength: 60, required: true });
+  // Le nom complet saisi à l'inscription est déjà dans le profil : on le répartit entre prénom et nom.
+  const [pf = '', ...pl] = (store.get('profile')?.display_name || '').trim().split(/\s+/);
+  const first = field('first', 'Prénom', { autocomplete: 'given-name', maxlength: 60, required: true, value: pf });
+  const last = field('last', 'Nom', { autocomplete: 'family-name', maxlength: 60, required: true, value: pl.join(' ') });
   const shop = field('shop', 'Nom de la boutique (affiché sur les factures)', { maxlength: 100, placeholder: 'Facultatif' });
   const phone = field('phone', 'Téléphone (affiché sur les factures)', { type: 'tel', inputmode: 'tel', autocomplete: 'tel', placeholder: `+${config.DEFAULT_COUNTRY_CODE} 70 12 34 56` });
   const err = h('p', { class: 'error-text', role: 'alert' });

@@ -16,11 +16,16 @@ export function createBackend() {
     links: new Map(),        // jeton -> { email, kind, used }
     latest: new Map(),       // email -> dernier jeton valide
     signups: [],
+    recoveries: [],
+    logins: [],
+    passwordUpdates: [],
+    confirmDisabled: false,
     resends: [],
     rateLimitLinks: false,
     users: new Map(),        // email -> { id, email }
     profiles: new Map(),     // id -> profile
     invoices: [],
+    products: [],           // mémoire produits (user_products), séparée par owner_id comme la RLS
     conversations: [],
     messages: [],
     blocks: [],
@@ -35,7 +40,7 @@ export function createBackend() {
   function ensureUser(email) {
     if (!state.users.has(email)) {
       const id = randomUUID();
-      state.users.set(email, { id, email, confirmed: true });
+      state.users.set(email, { id, email, confirmed: true, password: null });
       state.profiles.set(id, {
         id, email, first_name: '', display_name: '', shop_name: '', shop_phone: null, phone: null, avatar_url: null,
         improve_opt_in: true, onboarded: false, is_admin: false, invoice_seq: 0, created_at: new Date().toISOString(),
@@ -65,7 +70,7 @@ export function createBackend() {
 
   const sessionFor = (user) => ({
     access_token: `tok-${user.id}`, refresh_token: `ref-${user.id}`, expires_in: 3600,
-    expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: 'bearer', user: { id: user.id, email: user.email },
+    expires_at: Math.floor(Date.now() / 1000) + 3600, token_type: 'bearer', user: { id: user.id, email: user.email, email_confirmed_at: user.confirmed ? new Date().toISOString() : null },
   });
 
   const uidFrom = (headers) => {
@@ -111,32 +116,45 @@ export function createBackend() {
     try { body = req.postData() ? JSON.parse(req.postData()) : null; } catch { body = null; }
     state.log.push(`${method} ${path}${url.search}`);
 
-    // ---------- Auth (liens e-mail) ----------
-    if (path === '/auth/v1/otp') {
-      const email = String(body.email).toLowerCase();
-      if (state.rateLimitLinks) return reply(429, { error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
-      const u = state.users.get(email);
-      if (!u && body.create_user === false) return reply(422, { error_code: 'otp_disabled', msg: 'Signups not allowed for otp' });
-      state.otpRequests.push(email);
-      issueLink(email, u && u.confirmed ? 'magiclink' : 'signup', url.searchParams.get('redirect_to'));
-      return reply(200, {});
-    }
+    // ---------- Auth (e-mail + mot de passe) ----------
+    const limited = () => state.rateLimitLinks;
+    const tooMany = () => reply(429, { error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
+    const redirect = url.searchParams.get('redirect_to');
     if (path === '/auth/v1/signup') {
       const email = String(body.email).toLowerCase();
-      if (state.rateLimitLinks) return reply(429, { error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
-      if (!body.password) return reply(422, { error_code: 'weak_password', msg: 'password required' });
-      state.signups.push({ email, password: body.password, redirect: url.searchParams.get('redirect_to') });
-      const existing = state.users.get(email);
-      if (!existing) { ensureUser(email); state.users.get(email).confirmed = false; issueLink(email, 'signup', url.searchParams.get('redirect_to')); }
-      return reply(200, { id: state.users.get(email).id, email, confirmation_sent_at: new Date().toISOString() });
+      if (limited()) return tooMany();
+      if (!body.password || body.password.length < 6) return reply(422, { error_code: 'weak_password', msg: 'Password should be at least 6 characters.' });
+      state.signups.push({ email, password: body.password, fullName: body.data?.full_name, redirect });
+      if (state.users.has(email)) return reply(200, { id: randomUUID(), email, identities: [] }); // pas de doublon, pas de fuite
+      const u = ensureUser(email);
+      u.confirmed = false; u.password = body.password;
+      state.profiles.get(u.id).display_name = String(body.data?.full_name || '').slice(0, 100); // trigger SQL 0002
+      state.profiles.get(u.id).first_name = String(body.data?.full_name || '').split(' ')[0];
+      if (state.confirmDisabled) { u.confirmed = true; return reply(200, sessionFor(u)); }
+      issueLink(email, 'signup', redirect);
+      return reply(200, { id: u.id, email, confirmation_sent_at: new Date().toISOString() });
     }
     if (path === '/auth/v1/resend') {
       const email = String(body.email).toLowerCase();
-      if (state.rateLimitLinks) return reply(429, { error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
+      if (limited()) return tooMany();
       state.resends.push({ email, type: body.type });
       const u = state.users.get(email);
-      if (u && !u.confirmed) issueLink(email, 'signup', url.searchParams.get('redirect_to'));
+      if (u && !u.confirmed) issueLink(email, 'signup', redirect);
       return reply(200, {});
+    }
+    if (path === '/auth/v1/recover') {
+      const email = String(body.email).toLowerCase();
+      if (limited()) return tooMany();
+      state.recoveries.push({ email, redirect });
+      if (state.users.has(email)) issueLink(email, 'recovery', redirect);
+      return reply(200, {});
+    }
+    if (path === '/auth/v1/token' && url.searchParams.get('grant_type') === 'password') {
+      const u = state.users.get(String(body.email).toLowerCase());
+      state.logins.push(String(body.email).toLowerCase());
+      if (!u || !u.password || u.password !== body.password) return reply(400, { error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
+      if (!u.confirmed) return reply(400, { error_code: 'email_not_confirmed', msg: 'Email not confirmed' });
+      return reply(200, sessionFor(u));
     }
     if (path === '/auth/v1/verify') {
       const link = state.links.get(body.token_hash);
@@ -145,10 +163,16 @@ export function createBackend() {
       const u = ensureUser(link.email); u.confirmed = true;
       return reply(200, sessionFor(u));
     }
-    if (path === '/auth/v1/user' && method === 'GET') {
+    if (path === '/auth/v1/user') {
       const id = uidFrom(headers);
       const u = [...state.users.values()].find((x) => x.id === id);
-      return u ? reply(200, { id: u.id, email: u.email }) : reply(401, { error_code: 'bad_jwt', msg: 'invalid JWT' });
+      if (!u) return reply(401, { error_code: 'bad_jwt', msg: 'invalid JWT' });
+      if (method === 'PUT') {
+        if (!body.password || body.password.length < 6) return reply(422, { error_code: 'weak_password', msg: 'weak' });
+        if (body.password === u.password) return reply(422, { error_code: 'same_password', msg: 'New password should be different from the old password.' });
+        u.password = body.password; state.passwordUpdates.push(u.email);
+      }
+      return reply(200, { id: u.id, email: u.email, email_confirmed_at: u.confirmed ? new Date().toISOString() : null });
     }
     if (path === '/auth/v1/token') {
       const id = String(body.refresh_token).replace('ref-', '');
@@ -206,8 +230,31 @@ export function createBackend() {
       }
     }
 
+    // ---------- Mémoire produits (user_products) : miroir de la fonction SQL remember_products + RLS ----------
+    if (path === '/rest/v1/user_products') {
+      const mine = state.products.filter((x) => x.owner_id === me);
+      if (method === 'GET') return reply(200, [...mine].sort((a, b) => b.last_used_at.localeCompare(a.last_used_at)));
+      if (method === 'DELETE') { const id = (url.searchParams.get('id') || '').replace('eq.', ''); state.products = state.products.filter((x) => !(x.id === id && x.owner_id === me)); return reply(204, null); }
+      return reply(403, { message: 'permission denied for table user_products' }); // pas d'écriture directe
+    }
+
     // ---------- RPC ----------
     const rpc = /^\/rest\/v1\/rpc\/(.+)$/.exec(path)?.[1];
+    if (rpc === 'remember_products') {
+      const key = (n) => String(n).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+      for (const it of body.p_items || []) {
+        const name = String(it.name || '').trim(); const k = key(name);
+        if (!k || /^[0-9 ]+$/.test(k)) continue;
+        const price = Number.isInteger(it.price) && it.price > 0 ? it.price : null;
+        const heard = key(it.heard || '');
+        let row = state.products.find((x) => x.owner_id === me && x.name_key === k);
+        if (!row) { row = { id: randomUUID(), owner_id: me, name, name_key: k, unit: it.unit || null, aliases: [], prices: [], uses: 0, last_used_at: '' }; state.products.push(row); }
+        if (price) row.prices = [price, ...row.prices.filter((p) => p !== price)].slice(0, 5);
+        if (heard && heard !== k && !row.aliases.includes(heard)) row.aliases = [heard, ...row.aliases].slice(0, 20);
+        row.unit = it.unit || row.unit; row.uses += 1; row.last_used_at = new Date().toISOString();
+      }
+      return reply(204, null);
+    }
     if (rpc === 'track_event') { state.events.push({ kind: body.p_kind, id: body.p_event_id }); return reply(204, null); }
     if (rpc === 'my_conversations') {
       return reply(200, state.conversations.filter((c) => c.user_a === me || c.user_b === me)

@@ -14,7 +14,7 @@ cleanup() { su postgres -c "$PGBIN/pg_ctl -D $WORK/data stop -m immediate" >/dev
 trap cleanup EXIT
 
 # Fichiers lisibles par l'utilisateur postgres
-cp "$HERE/supabase_stub.sql" "$HERE/security_tests.sql" "$ROOT/supabase/migrations/0001_init.sql" "$WORK/"
+cp "$HERE/supabase_stub.sql" "$HERE/security_tests.sql" "$ROOT/supabase/migrations/0001_init.sql" "$ROOT/supabase/migrations/0002_signup_full_name.sql" "$ROOT/supabase/migrations/0003_user_products.sql" "$WORK/"
 chmod -R a+rX "$WORK"
 
 su postgres -c "$PGBIN/initdb -D $WORK/data -A trust -U postgres" >/dev/null
@@ -27,7 +27,11 @@ run "-c 'create database factura'"
 run "-d factura -f $WORK/supabase_stub.sql"
 echo "→ Application de la migration…"
 run "-d factura -f $WORK/0001_init.sql"
-echo "→ Migration rejouée (idempotence)…"
+run "-d factura -f $WORK/0002_signup_full_name.sql"
+run "-d factura -f $WORK/0003_user_products.sql"
+echo "→ Migrations rejouées (idempotence)…"
 run "-d factura -f $WORK/0001_init.sql"
+run "-d factura -f $WORK/0002_signup_full_name.sql"
+run "-d factura -f $WORK/0003_user_products.sql"
 echo "→ Tests de sécurité…"
 run "-d factura -f $WORK/security_tests.sql"

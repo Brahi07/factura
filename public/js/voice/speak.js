@@ -8,8 +8,27 @@ const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
 
 export const speechSupported = () => !!synth && typeof SpeechSynthesisUtterance !== 'undefined';
 
+// Préférence de voix de l'utilisateur : UNE seule voix pour toute l'application
+// (confirmation de facture, lecture des factures, conversation).
+const PREF_KEY = 'factura:voice';
+export function getVoicePref() {
+  try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') || {}; } catch { return {}; }
+}
+export function setVoicePref(pref) {
+  try { localStorage.setItem(PREF_KEY, JSON.stringify({ name: pref.name || null, rate: Number(pref.rate) || 0.92 })); } catch { /* ignore */ }
+}
+export function frenchVoices() {
+  const voices = synth ? synth.getVoices() : [];
+  return voices.filter((v) => v.lang.toLowerCase().startsWith('fr'));
+}
+
 function pickVoice(locale) {
   const voices = synth ? synth.getVoices() : [];
+  const wanted = getVoicePref().name;
+  if (wanted) {
+    const mine = voices.find((v) => v.name === wanted);
+    if (mine) return { voice: mine, hasVoices: true, hasMatch: true };
+  }
   if (!voices.length) return { voice: null, hasVoices: false, hasMatch: false };
   const lang = locale.toLowerCase();
   const base = lang.split('-')[0];
@@ -33,7 +52,7 @@ export class SpeechReader {
   constructor(sentences, opts = {}) {
     this.sentences = sentences;
     this.locale = opts.locale || 'fr-FR';
-    this.rate = opts.rate || 0.92;
+    this.rate = opts.rate || getVoicePref().rate || 0.92;
     this.onChange = opts.onChange || (() => {});
     this.state = speechSupported() ? 'idle' : 'unsupported';
     this.index = 0;
@@ -133,3 +152,18 @@ if (synth && typeof synth.getVoices === 'function') {
   synth.getVoices();
   synth.addEventListener?.('voiceschanged', () => synth.getVoices());
 }
+
+/** Dit une phrase avec la voix de l'application ; la promesse se termine quand la phrase est finie (ou coupée). */
+let current = null;
+export function say(text, opts = {}) {
+  current?.destroy();
+  if (!speechSupported() || !text) return Promise.resolve('unsupported');
+  return new Promise((resolve) => {
+    const r = new SpeechReader([text], { ...opts, onChange: (st) => {
+      if (st.state === 'ended' || st.state === 'error') { if (current === r) current = null; resolve(st.state); }
+    } });
+    current = r;
+    r.play();
+  });
+}
+export function stopSpeaking() { current?.destroy(); current = null; if (synth) synth.cancel(); }

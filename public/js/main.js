@@ -10,6 +10,7 @@ import { startOutboxSync, refreshPending } from './services/outbox.js';
 import { startAnalytics } from './services/analytics.js';
 import { isPinEnabled, removePin } from './services/pin.js';
 import { clearCorrections } from './services/corrections.js';
+import { loadProducts, resetProducts } from './services/products.js';
 import { tabbar } from './ui/components.js';
 import { messageFor } from './core/errors.js';
 
@@ -86,6 +87,12 @@ async function afterLogin() {
   const s = currentSession();
   if (!s) return;
   lastUid = s.user.id;
+  // Garde-fou : jamais de données en cache d'un autre utilisateur (ex. stockage de session vidé sans déconnexion).
+  try {
+    const owner = await kv.get('cache-owner');
+    if (owner && owner !== s.user.id) { await kv.clearAll(); store.set('profile', null); }
+    if (owner !== s.user.id) await kv.set('cache-owner', s.user.id);
+  } catch { /* stockage indisponible */ }
   try { await loadProfile(); } catch (e) { toast(messageFor(e), { type: 'error' }); }
   if (!servicesStarted) {
     servicesStarted = true;
@@ -94,12 +101,15 @@ async function afterLogin() {
     unreadTimer = setInterval(pollUnread, 30000);
     document.addEventListener('visibilitychange', pollUnread);
   }
+  loadProducts(s.user.id).catch(() => {}); // mémoire personnelle des produits (n'empêche rien si elle échoue)
   pollUnread();
 }
 
 onSignedOut(async () => {
   const uid = lastUid;
+  lastUid = null; // une reconnexion du même utilisateur doit relancer le chargement du profil et la redirection
   await kv.clearAll();
+  resetProducts();
   removePin();
   if (uid) clearCorrections(uid);
   store.set('profile', null);
@@ -154,8 +164,10 @@ async function boot() {
       const s = store.get('session');
       const p = store.get('profile');
       if (!route) return s ? '/home' : '/login';
+      if (s && store.get('recovery')) return route.path === '/reset-password' ? null : '/reset-password'; // mot de passe à définir d'abord
       if (route.public) return s ? '/home' : null;
       if (!s) return '/login';
+      if (route.path === '/reset-password') return '/home';
       if (p && !p.onboarded && route.path !== '/onboarding') return '/onboarding';
       if (p?.onboarded && route.path === '/onboarding') return '/home';
       return null;
@@ -177,6 +189,7 @@ async function boot() {
     refreshPending();
   }
   startRouter();
+  if (link.handled && !link.error && (link.type === 'signup' || link.type === 'email')) toast('Adresse email vérifiée. Bienvenue !', { type: 'success' });
 }
 
 boot();
