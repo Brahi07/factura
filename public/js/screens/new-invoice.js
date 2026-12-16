@@ -10,7 +10,8 @@ import { messageFor } from '../core/errors.js';
 import { formatCfa, formatDuration, todayIso } from '../core/format.js';
 import { validateDraft } from '../core/invoice-math.js';
 import { DictationSession, recognitionSupported, listenOnce } from '../voice/recognizer.js';
-import { say, stopSpeaking, speechSupported } from '../voice/speak.js';
+import { say, stopSpeaking, speechSupported, unlockAudio } from '../voice/speak.js';
+import { speedButton } from '../ui/speed-control.js';
 import { VoiceAssistant } from '../voice/assistant.js';
 import { draftFromParse, draftTotals, isComplete } from '../voice/draft-ops.js';
 import { interpretCommand } from '../voice/commands.js';
@@ -177,6 +178,7 @@ export default async function newInvoice({ params, navigate, back }) {
     const micBtn = h('button', { class: 'btn outline small', type: 'button', id: 'assistant-btn' }, icon('volume', { size: 22 }), 'Écouter et confirmer');
     async function startAssistant() {
       if (assistant) { stopAssistant(); return; }
+      unlockAudio();
       if (!speechSupported() && !recognitionSupported()) { toast('La voix n’est pas disponible sur ce navigateur.', { type: 'error' }); return; }
       log.replaceChildren();
       micBtn.replaceChildren(icon('square', { size: 20 }), 'Arrêter');
@@ -201,6 +203,7 @@ export default async function newInvoice({ params, navigate, back }) {
     // ---- « Corriger ma facture » : par la voix ou à la main ----
     async function startCorrection() {
       stopAssistant();
+      unlockAudio();
       correctPanel.hidden = true;
       log.replaceChildren();
       micBtn.replaceChildren(icon('square', { size: 20 }), 'Arrêter');
@@ -346,7 +349,7 @@ export default async function newInvoice({ params, navigate, back }) {
         info.warnings?.includes('no_items') ? h('div', { class: 'issue' }, '→ Je n’ai pas compris les produits. Ajoutez-les ci-dessous.') : null)) : null;
 
     const assistantBox = !editingId && (speechSupported() || recognitionSupported())
-      ? h('div', { class: 'assistant-box' }, h('div', { class: 'assistant-bar' }, micBtn, stateLine), log) : null;
+      ? h('div', { class: 'assistant-box' }, h('div', { class: 'assistant-bar' }, micBtn, speedButton(), stateLine), log) : null;
 
     root.replaceChildren(
       h('header', { class: 'topbar' },

@@ -6,6 +6,7 @@
 import config from '../../config.js';
 import { ApiError } from '../core/errors.js';
 import { getAccessToken } from './auth.js';
+import { netBusy } from '../core/busy.js';
 
 const BASE = () => config.SUPABASE_URL.replace(/\/$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -24,7 +25,7 @@ async function parseError(res) {
  * @param {{ method?: string, body?: any, headers?: Record<string,string>, prefer?: string, timeout?: number,
  *           signal?: AbortSignal, rawBody?: boolean, expect?: 'json'|'none' }} [o]
  */
-export async function request(path, o = {}) {
+async function doRequest(path, o = {}) {
   const method = o.method || 'GET';
   const idempotent = method === 'GET';
   const maxAttempts = idempotent ? 3 : 1;
@@ -69,6 +70,23 @@ export async function request(path, o = {}) {
     if (attempt < maxAttempts - 1) await sleep(400 * 2 ** attempt);
   }
   throw lastErr;
+}
+
+const inflight = new Map();
+/**
+ * Point d'entrée unique. Options utiles :
+ *  - quiet : requête de fond (ne déclenche pas le voyant « connexion lente ») ;
+ *  - dedupe : plusieurs appels identiques en même temps partagent UNE seule requête réseau (lectures seulement).
+ */
+export function request(path, o = {}) {
+  const shareable = !o.signal && (o.dedupe || (!o.method || o.method === 'GET'));
+  const key = shareable ? `${o.method || 'GET'} ${path} ${o.body === undefined ? '' : JSON.stringify(o.body)}` : null;
+  const copy = (v) => (v == null ? v : structuredClone(v)); // chaque appelant reçoit SA copie (certains inversent/modifient les listes)
+  if (key && inflight.has(key)) return inflight.get(key).then(copy);
+  if (!o.quiet) netBusy.begin();
+  const p = doRequest(path, o).finally(() => { if (!o.quiet) netBusy.end(); if (key) inflight.delete(key); });
+  if (key) { inflight.set(key, p); return p.then(copy); }
+  return p;
 }
 
 export const rest = (path, o) => request(`/rest/v1/${path}`, o);

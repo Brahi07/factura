@@ -249,9 +249,12 @@ try {
   ok(sp[0] === 'Bonjour. Voici votre facture.' && sp.some((x) => /sacs de ciment/.test(x)) && /quatre-vingt mille francs à payer/.test(sp.at(-1)) && sp.some((x) => /cent dix mille francs CFA/.test(x)) && sp.some((x) => /réduction/.test(x)) && sp.some((x) => /avance/.test(x)), 'facture de l’historique lue : produits et total en lettres');
   await page.goto(`${BASE}/#/profile`);
   await page.waitForSelector('#voice-select');
-  await page.selectOption('#voice-select', { label: 'Voix test' });
-  await page.selectOption('#voice-rate', '1.05');
+  await page.selectOption('#voice-select', { label: 'Appareil : Voix test' });
+  await page.selectOption('#voice-rate', '1.1');
   ok(await page.evaluate(() => JSON.parse(localStorage.getItem('factura:voice')).name) === 'Voix test', 'choix de la voix mémorisé (une seule voix pour toute l’application)');
+  ok(await page.evaluate(() => JSON.parse(localStorage.getItem('factura:voice')).rate) === 1.1, 'vitesse 1,1× mémorisée');
+  await page.reload(); await page.waitForSelector('#voice-rate');
+  ok(await page.evaluate(() => document.querySelector('#voice-rate').value) === '1.1', 'vitesse conservée après fermeture/réouverture');
 
   step('Test 12 — mémorisation personnelle des corrections');
   const mem = productsOf('alice@example.com');
@@ -299,6 +302,22 @@ try {
   console.log(`\n✗ EXCEPTION : ${e.message}`);
   await shot('zz-failure').catch(() => {});
 } finally {
+  step('Test 15 — connexion lente : le cercle de chargement tourne, puis disparaît');
+  {
+    const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+    const reqs = [];
+    page.on('request', (rq) => { if (rq.url().includes('/rest/v1/invoices')) reqs.push(rq.url()); });
+    await page.goto(`${BASE}/#/home`); await page.waitForSelector('.hero');
+    await sleepMs(600);
+    ok(reqs.some((u) => /limit=3(&|$)/.test(u)) && !reqs.some((u) => /limit=40/.test(u)), 'accueil : seulement 3 factures téléchargées (plus 40)');
+    await context.route('**/rest/v1/**', async (route) => { await sleepMs(2200); await route.fallback(); });
+    await page.goto(`${BASE}/#/history`);
+    await page.waitForSelector('.net-indicator:not([hidden])', { timeout: 4000 }).then(() => ok(true, 'connexion lente : le cercle « Connexion lente… » apparaît'), () => ok(false, 'connexion lente : le cercle « Connexion lente… » apparaît'));
+    ok(await page.locator('.net-indicator .spin').count() === 1, 'le cercle est bien un indicateur qui tourne');
+    await page.waitForSelector('.net-indicator', { state: 'hidden', timeout: 15000 }).then(() => ok(true, 'le cercle disparaît quand le chargement est terminé'), () => ok(false, 'le cercle disparaît quand le chargement est terminé'));
+    await context.unroute('**/rest/v1/**');
+  }
+
   await browser.close();
   server.close();
 }

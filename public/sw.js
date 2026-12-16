@@ -5,7 +5,7 @@
  *  - seules les requêtes GET de même origine sont interceptées. */
 
 // BUILD:START
-const VERSION = '0a8e56b98630';
+const VERSION = 'ec9d8ba543cd';
 const PRECACHE = [
   "./",
   "assets/icons/apple-touch-icon.png",
@@ -14,6 +14,7 @@ const PRECACHE = [
   "assets/icons/icon.svg",
   "css/base.css",
   "css/screens.css",
+  "js/core/busy.js",
   "js/core/dom.js",
   "js/core/errors.js",
   "js/core/format.js",
@@ -62,6 +63,8 @@ const PRECACHE = [
   "js/ui/invoice-image.js",
   "js/ui/invoice-pdf.js",
   "js/ui/listen-controls.js",
+  "js/ui/speed-control.js",
+  "js/ui/spinner.js",
   "js/voice/assistant.js",
   "js/voice/commands.js",
   "js/voice/draft-ops.js",
@@ -70,11 +73,14 @@ const PRECACHE = [
   "js/voice/names.js",
   "js/voice/numbers-fr.js",
   "js/voice/parse-dictation.js",
+  "js/voice/piper.js",
+  "js/voice/prefs.js",
   "js/voice/product-match.js",
   "js/voice/product-memory.js",
   "js/voice/recognizer.js",
   "js/voice/recorder.js",
   "js/voice/speak.js",
+  "js/voice/tts-text.js",
   "manifest.webmanifest"
 ];
 // BUILD:END

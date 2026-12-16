@@ -4,6 +4,8 @@ import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { getLang } from '../voice/lang/index.js';
 import { SpeechReader, speechSupported } from '../voice/speak.js';
+import { speedButton } from './speed-control.js';
+import { spinner } from './spinner.js';
 
 const activeReaders = new Set();
 
@@ -38,7 +40,7 @@ export function listenControls(getInvoice, { perspective = 'received', lang = 'f
   const warn = h('p', { class: 'hint', hidden: true });
   const player = h('div', { class: 'player', hidden: true },
     status, h('div', { class: 'bar', 'aria-hidden': 'true' }, barFill),
-    h('div', { class: 'ctrls' }, mainBtn, stopBtn, restartBtn), warn);
+    h('div', { class: 'ctrls' }, mainBtn, stopBtn, restartBtn), h('div', { class: 'speedrow' }, speedButton()), warn);
   root.append(player);
 
   const setMain = (name, label, fn) => {
@@ -46,14 +48,14 @@ export function listenControls(getInvoice, { perspective = 'received', lang = 'f
     mainBtn.onclick = fn;
   };
 
-  function render({ state, index, total, error }) {
+  function render({ state, index, total, error, loading }) {
     const pct = total ? Math.min(100, Math.round((index / total) * 100)) : 0;
     barFill.style.width = `${state === 'ended' ? 100 : pct}%`;
     if (state === 'idle') {
       player.hidden = true; startBtn.hidden = false; return;
     }
     startBtn.hidden = true; player.hidden = false;
-    if (state === 'playing') { status.textContent = `Lecture en cours… (${Math.min(index + 1, total)}/${total})`; setMain('pause', L.ui.pause, () => reader.pause()); }
+    if (state === 'playing') { status.replaceChildren(...(loading ? [spinner({ size: 20 }), 'Connexion lente… chargement de la voix'] : [`Lecture en cours… (${Math.min(index + 1, total)}/${total})`])); setMain('pause', L.ui.pause, () => reader.pause()); }
     else if (state === 'paused') { status.textContent = 'En pause'; setMain('play', L.ui.resume, () => reader.resume()); }
     else if (state === 'ended') { status.textContent = 'Lecture terminée'; setMain('restart', L.ui.restart, () => reader.restart()); }
     else if (state === 'error') { status.textContent = 'La lecture a échoué.'; setMain('restart', L.ui.restart, () => reader.restart()); warn.hidden = false; warn.textContent = `${L.ui.unsupported} (${error})`; }

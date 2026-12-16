@@ -65,7 +65,7 @@ export async function updateInvoice(id, patch) {
 // ---------- Messagerie ----------
 export const findUser = (q) => rpc('find_user_limited', { p_query: q });
 export const openConversation = (otherId) => rpc('open_conversation', { p_other: otherId });
-export const myConversations = () => rpc('my_conversations');
+export const myConversations = (o = {}) => rpc('my_conversations', {}, { dedupe: true, ...o });
 export async function conversationInfo(id) {
   const rows = await rpc('conversation_info', { p_conversation: id });
   return rows[0] || null;
@@ -104,7 +104,7 @@ export async function voiceUrl(path) {
 }
 
 // ---------- Statistiques, confidentialité ----------
-export const trackEvent = (kind, id) => rpc('track_event', { p_kind: kind, p_event_id: id }, { expect: 'none' });
+export const trackEvent = (kind, id) => rpc('track_event', { p_kind: kind, p_event_id: id }, { expect: 'none', quiet: true });
 export const adminStats = (days = 60) => rpc('admin_stats', { p_days: days });
 export const submitCorrections = (items) => rpc('submit_corrections', { p_items: items }, { expect: 'none' });
 export const deleteMyAccount = () => rpc('delete_my_account', {}, { expect: 'none' });
@@ -125,8 +125,8 @@ export const rememberProducts = (items) => rpc('remember_products', { p_items: i
 export const deleteProduct = (id) => rest(`user_products?id=eq.${id}`, { method: 'DELETE', expect: 'none' });
 
 // ---------- Administration (chaque fonction vérifie le rôle côté serveur) ----------
-export const reportClientError = (message, source) => rpc('report_client_error', { p_message: String(message || '').slice(0, 300), p_source: source ? String(source).slice(0, 200) : null }, { expect: 'none' });
-export const getPublishedTheme = () => rpc('get_published_theme', {});
+export const reportClientError = (message, source) => rpc('report_client_error', { p_message: String(message || '').slice(0, 300), p_source: source ? String(source).slice(0, 200) : null }, { expect: 'none', quiet: true });
+export const getPublishedTheme = () => rpc('get_published_theme', {}, { dedupe: true, quiet: true });
 export const adminOverview = () => rpc('admin_overview', {});
 export const adminSeries = (from, to, bucket) => rpc('admin_series', { p_from: from, p_to: to, p_bucket: bucket });
 export const adminHealth = () => rpc('admin_health', {});

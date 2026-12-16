@@ -11,6 +11,10 @@ export default {
   // Si vous la renseignez (ex. 'https://factura.mondomaine.com/'), elle doit figurer dans
   // Supabase > Authentication > URL Configuration > Redirect URLs.
   AUTH_REDIRECT_URL: '',
+  // Voix naturelle (ECHO PIPER / Piper TTS sur Render). Laissez TTS_URL vide pour n'utiliser que la voix de l'appareil.
+  TTS_URL: '',                       // ECHO PIPER en pause (https://echo-piper.onrender.com) : voix de l'appareil uniquement
+  TTS_VOICE: 'fr_FR-siwis-medium',   // À VÉRIFIER dans GET /voices (nom exact de la voix Siwis installée)
+  TTS_WAIT_MS: 6000,                 // attente maximale avant de basculer sur la voix de l'appareil
   DEFAULT_COUNTRY_CODE: '226',
   SUPPORT_EMAIL: '',
 };

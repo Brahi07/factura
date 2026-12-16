@@ -2,7 +2,7 @@
 import { $, h } from './core/dom.js';
 import { store } from './core/store.js';
 import { toast } from './core/toast.js';
-import { configureRouter, startRouter, navigate } from './core/router.js';
+import { configureRouter, startRouter, navigate, parseHash } from './core/router.js';
 import { isConfigured, currentSession, onSignedOut, handleAuthRedirect } from './services/auth.js';
 import * as api from './services/api.js';
 import * as kv from './services/kv.js';
@@ -14,6 +14,8 @@ import { loadProducts, resetProducts } from './services/products.js';
 import { tabbar } from './ui/components.js';
 import { startTheme, getPreview, setPreview } from './services/theme.js';
 import { messageFor } from './core/errors.js';
+import { clearAudioCache } from './voice/piper.js';
+import { mountNetIndicator } from './ui/spinner.js';
 
 const view = $('#view');
 const app = $('#app');
@@ -86,10 +88,13 @@ export async function loadProfile() {
 
 // ---------- Messages non lus ----------
 let unreadTimer;
+let lastPoll = 0;
 async function pollUnread() {
   if (!store.get('session') || document.visibilityState !== 'visible' || !navigator.onLine) return;
+  if (Date.now() - lastPoll < 15000) return; // évite les rafales (retour sur l'onglet, ouverture de l'écran Messages…)
+  lastPoll = Date.now();
   try {
-    const rows = await api.myConversations();
+    const rows = await api.myConversations({ quiet: true });
     store.set('unread', rows.reduce((n, r) => n + Number(r.unread || 0), 0));
   } catch { /* silencieux */ }
 }
@@ -104,13 +109,25 @@ async function afterLogin() {
     if (owner && owner !== s.user.id) { await kv.clearAll(); store.set('profile', null); }
     if (owner !== s.user.id) await kv.set('cache-owner', s.user.id);
   } catch { /* stockage indisponible */ }
-  try { await loadProfile(); } catch (e) { toast(messageFor(e), { type: 'error' }); }
+  // Démarrage rapide : si le profil est déjà enregistré sur l'appareil (même utilisateur), on affiche tout de suite
+  // et on le rafraîchit en arrière-plan ; sinon (première connexion) on attend le serveur.
+  let cachedProfile = null;
+  try { const c = await kv.get('profile'); if (c && c.id === s.user.id) cachedProfile = c; } catch { /* stockage indisponible */ }
+  if (cachedProfile) {
+    store.set('profile', cachedProfile);
+    const was = { suspended: !!cachedProfile.suspended_at, onboarded: !!cachedProfile.onboarded };
+    loadProfile().then((p) => {
+      if (p && (!!p.suspended_at !== was.suspended || !!p.onboarded !== was.onboarded)) navigate(parseHash().pathname || '/home', { replace: true }); // le garde-fou réévalue l'écran
+    }).catch(() => {});
+  } else {
+    try { await loadProfile(); } catch (e) { toast(messageFor(e), { type: 'error' }); }
+  }
   if (store.get('profile')?.suspended_at) return; // compte suspendu : aucun service de fond
   if (!servicesStarted) {
     servicesStarted = true;
     startOutboxSync();
     startAnalytics();
-    unreadTimer = setInterval(pollUnread, 30000);
+    unreadTimer = setInterval(pollUnread, 45000);
     document.addEventListener('visibilitychange', pollUnread);
   }
   loadProducts(s.user.id).catch(() => {}); // mémoire personnelle des produits (n'empêche rien si elle échoue)
@@ -122,6 +139,7 @@ onSignedOut(async () => {
   lastUid = null; // une reconnexion du même utilisateur doit relancer le chargement du profil et la redirection
   await kv.clearAll();
   resetProducts();
+  clearAudioCache();
   removePin();
   if (uid) clearCorrections(uid);
   store.set('profile', null);
@@ -156,11 +174,23 @@ function renderSetup() {
     h('p', { class: 'hint', style: { marginTop: '16px' } }, 'Le guide complet est dans README.md.')));
 }
 
+// ---------- Préchargement discret des écrans les plus utilisés (fichiers déjà en cache : instantané ensuite) ----------
+function prefetchLikelyScreens() {
+  if (!store.get('session') || navigator.connection?.saveData) return;
+  const idle = window.requestIdleCallback ? (f) => window.requestIdleCallback(f, { timeout: 5000 }) : (f) => setTimeout(f, 3000);
+  idle(() => {
+    import('./screens/new-invoice.js').catch(() => {});
+    import('./screens/history.js').catch(() => {});
+    import('./screens/messages.js').catch(() => {});
+  });
+}
+
 // ---------- Démarrage ----------
 async function boot() {
   registerServiceWorker();
   if (!isConfigured()) { renderSetup(); return; }
   setupOfflineBar();
+  mountNetIndicator();
   startTheme();
   if (getPreview()) {
     const bar = h('div', { class: 'preview-bar', id: 'preview-bar' }, 'Aperçu non publié ', h('button', { class: 'btn small', type: 'button', id: 'btn-exit-preview', onClick: () => { setPreview(null); bar.remove(); } }, 'Quitter l’aperçu'));
@@ -208,6 +238,7 @@ async function boot() {
     refreshPending();
   }
   startRouter();
+  prefetchLikelyScreens();
   if (link.handled && !link.error && (link.type === 'signup' || link.type === 'email')) toast('Adresse email vérifiée. Bienvenue !', { type: 'success' });
 }
 

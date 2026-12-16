@@ -51,12 +51,12 @@ export default async function home() {
 
   async function load() {
     let rows = null;
-    const cached = await kv.get('cache:invoices');
+    const cached = (await kv.get('cache:recent')) || (await kv.get('cache:invoices'));
     if (cached) paint(cached.slice(0, 3));
     try {
-      rows = await listInvoices({ limit: 40 });
-      await kv.set('cache:invoices', rows);
-      paint(rows.slice(0, 3));
+      rows = await listInvoices({ limit: 3 }); // l'accueil n'affiche que 3 factures : inutile d'en télécharger 40
+      await kv.set('cache:recent', rows);
+      paint(rows);
     } catch { /* hors-ligne : le cache est déjà affiché */ }
   }
 

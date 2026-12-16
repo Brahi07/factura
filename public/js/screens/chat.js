@@ -8,6 +8,9 @@ import { formatClock, formatDayLabel, formatDuration, formatCfa, formatDate, inv
 import { avatar, openSheet, confirmSheet } from '../ui/components.js';
 import { invoiceCard } from '../ui/invoice-card.js';
 import { listenControls, stopAllReaders } from '../ui/listen-controls.js';
+import { say, stopSpeaking, unlockAudio, speechSupported } from '../voice/speak.js';
+import { getSpeed, onVoicePrefChange } from '../voice/prefs.js';
+import { spinner } from '../ui/spinner.js';
 import { VoiceRecorder, recordingSupported } from '../voice/recorder.js';
 import * as api from '../services/api.js';
 
@@ -45,18 +48,27 @@ export default async function chat({ params, navigate }) {
         if (audio && !audio.paused) { audio.pause(); return; }
         if (!audio) {
           btn.disabled = true;
+          btn.replaceChildren(spinner({ size: 22 }));
           const url = await api.voiceUrl(row.voice_path);
           audio = new Audio(url);
+          audio.preservesPitch = true; audio.mozPreservesPitch = true; audio.webkitPreservesPitch = true;
+          audio.defaultPlaybackRate = getSpeed(); audio.playbackRate = getSpeed();
+          const offPref = onVoicePrefChange(({ rate }) => { if (audio) audio.playbackRate = rate; });
+          audio.addEventListener('ended', offPref, { once: true });
           audio.addEventListener('timeupdate', () => { fill.style.width = `${(audio.currentTime / (audio.duration || row.voice_seconds)) * 100}%`; dur.textContent = formatDuration(audio.currentTime); });
-          audio.addEventListener('play', () => btn.replaceChildren(icon('pause', { size: 22 })));
+          audio.addEventListener('play', () => btn.replaceChildren(audio.readyState >= 3 ? icon('pause', { size: 22 }) : spinner({ size: 22 })));
+          audio.addEventListener('playing', () => btn.replaceChildren(icon('pause', { size: 22 })));
+          audio.addEventListener('waiting', () => btn.replaceChildren(spinner({ size: 22 })));
+          audio.addEventListener('stalled', () => { if (!audio.paused) btn.replaceChildren(spinner({ size: 22 })); });
           audio.addEventListener('pause', () => btn.replaceChildren(icon('play', { size: 22 })));
           audio.addEventListener('ended', () => { fill.style.width = '0'; dur.textContent = formatDuration(row.voice_seconds); btn.replaceChildren(icon('play', { size: 22 })); });
           btn.disabled = false;
         }
         if (currentAudio && currentAudio !== audio) currentAudio.pause();
         currentAudio = audio;
+        audio.playbackRate = getSpeed();
         await audio.play();
-      } catch (e) { btn.disabled = false; toast(e.network ? messageFor(e) : 'Lecture du message vocal impossible.', { type: 'error' }); }
+      } catch (e) { btn.disabled = false; btn.replaceChildren(icon('play', { size: 22 })); toast(e.network ? messageFor(e) : 'Lecture du message vocal impossible.', { type: 'error' }); }
     });
     return h('div', { class: 'voice-msg' }, btn, h('div', { class: 'wave', 'aria-hidden': 'true' }, fill), dur);
   }
@@ -66,7 +78,15 @@ export default async function chat({ params, navigate }) {
     const tick = h('span', { 'aria-label': row.read_at ? 'lu' : 'envoyé' }, mine ? tickText(row) : '');
     let body;
     let cls = `bubble ${mine ? 'me' : 'them'}`;
-    if (row.kind === 'text') body = h('div', null, row.body);
+    if (row.kind === 'text') {
+      body = h('div', null, row.body);
+      if (!mine && speechSupported()) {
+        const lb = h('button', { class: 'msg-listen', type: 'button', 'aria-label': 'Écouter ce message' }, icon('volume', { size: 18 }));
+        let on = false;
+        lb.addEventListener('click', () => { if (on) { stopSpeaking(); on = false; return; } unlockAudio(); on = true; say(row.body).then(() => { on = false; }); });
+        body = h('div', null, row.body, lb);
+      }
+    }
     else if (row.kind === 'voice') body = voiceNode(row, mine);
     else {
       cls += ' inv';

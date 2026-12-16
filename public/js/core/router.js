@@ -4,6 +4,8 @@
 // Un écran exporte par défaut : async (ctx) => ({ el: HTMLElement, destroy?: () => void })
 
 import { replaceChildren } from './dom.js';
+import { netBusy } from './busy.js';
+import { loadingView } from '../ui/spinner.js';
 
 const ROUTES = [
   { path: '/login', load: () => import('../screens/login.js'), public: true },
@@ -73,6 +75,10 @@ export async function render() {
   if (!route) { navigate('/home', { replace: true }); return; }
 
   hooks.onRoute(route);
+  // Navigation lente : le voyant « connexion lente » apparaît après 1 s ; si l'écran est encore vide
+  // (premier affichage), un grand cercle de chargement apparaît après 250 ms au lieu d'un écran blanc.
+  netBusy.begin();
+  const loader = setTimeout(() => { if (my === seq && hooks.container && !hooks.container.hasChildNodes()) replaceChildren(hooks.container, loadingView()); }, 250);
   try {
     const mod = await route.load();
     if (my !== seq) return; // une navigation plus récente a pris le relais
@@ -89,6 +95,9 @@ export async function render() {
     current?.destroy?.();
     current = null;
     replaceChildren(hooks.container, errorScreen(e, () => render()));
+  } finally {
+    clearTimeout(loader);
+    netBusy.end();
   }
 }
 
