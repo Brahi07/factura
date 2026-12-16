@@ -23,6 +23,7 @@ import { enqueueInvoice } from '../services/outbox.js';
 import { currentUser } from '../services/auth.js';
 import { correctionMap, learnFromEdit, shareIfAllowed } from '../services/corrections.js';
 import { confirmSheet } from '../ui/components.js';
+import { trackUsage } from '../services/analytics.js';
 
 const ERR = {
   'not-allowed': 'Le micro est bloqué. Autorisez-le dans les réglages du navigateur, puis réessayez.',
@@ -117,6 +118,7 @@ export default async function newInvoice({ params, navigate, back }) {
     if (!t) { toast('Je n’ai rien entendu. Réessayez en parlant près du micro.', { type: 'error' }); renderDictate(); return; }
     const r = parseDictation(t, { corrections: correctionMap(uid), products: getProducts() });
     source = 'voice';
+    trackUsage('voice_dictation');
     dictatedNames = r.items.map((i) => i.heard || i.name);
     draft = { ...draftFromParse(r), note: '' };
     renderEditor({ heard: t, issues: r.issues, warnings: r.warnings, auto: true });
@@ -191,10 +193,45 @@ export default async function newInvoice({ params, navigate, back }) {
       if (assistant !== mine) return;
       assistant = null;
       stopAssistant();
-      if (res === 'confirmed') save();
+      if (res === 'confirmed') { trackUsage('voice_confirm'); save(); }
       else if (res === 'no_voice') toast('Je n’ai pas accès au micro. Corrigez avec les boutons.', { type: 'error' });
     }
     micBtn.addEventListener('click', startAssistant);
+
+    // ---- « Corriger ma facture » : par la voix ou à la main ----
+    async function startCorrection() {
+      stopAssistant();
+      correctPanel.hidden = true;
+      log.replaceChildren();
+      micBtn.replaceChildren(icon('square', { size: 20 }), 'Arrêter');
+      assistant = new VoiceAssistant({
+        getDraft: () => draft, getProducts,
+        onChange: (d, change) => { draft = { ...d, note: draft.note }; refresh(); if (change?.kind === 'blank') list.lastElementChild?.querySelector('input')?.focus(); },
+        onLine: addLog,
+        onState: (st) => { stateLine.textContent = st === 'speaking' ? '🔊 Je parle…' : st === 'listening' ? '🎤 Je vous écoute…' : ''; },
+        say: (t) => say(t),
+        listen: () => listenOnce({ lang: 'fr-FR' }),
+      });
+      const mine = assistant;
+      const res = await mine.correct();
+      if (assistant !== mine) return;
+      assistant = null;
+      stopAssistant();
+      if (res === 'no_voice') toast('Je n’ai pas accès au micro. Corrigez à la main.', { type: 'error' });
+    }
+    function startManual() {
+      stopAssistant();
+      correctPanel.hidden = true;
+      draft.items.forEach((i) => { i.editing = true; });
+      renderItems();
+      clientInput.focus();
+      toast('Touchez un champ pour le modifier. Les montants se recalculent.', { duration: 4000 });
+    }
+    const voiceOk = recognitionSupported() && speechSupported();
+    const correctPanel = h('div', { class: 'correct-panel', id: 'correct-panel', hidden: 'hidden' },
+      voiceOk ? h('button', { class: 'btn small', type: 'button', id: 'correct-voice', onClick: startCorrection }, icon('mic', { size: 20 }), 'Corriger à la voix') : null,
+      h('button', { class: `btn small${voiceOk ? ' outline' : ''}`, type: 'button', id: 'correct-manual', onClick: startManual }, icon('pencil', { size: 20 }), 'Corriger à la main'));
+    const correctBtn = h('button', { class: 'btn outline', type: 'button', id: 'correct-btn', style: { margin: '0 0 12px' }, onClick: () => { correctPanel.hidden = !correctPanel.hidden; } }, icon('pencil', { size: 22 }), 'Corriger ma facture');
 
     // ---- cartes produit ----
     function applySpoken(i, heard) {
@@ -319,7 +356,7 @@ export default async function newInvoice({ params, navigate, back }) {
           if (!dirty || await confirmSheet({ title: 'Abandonner cette facture ?', text: 'Les informations saisies seront perdues.', confirmLabel: 'Abandonner', danger: true })) back('/home');
         } }, icon('arrow-left')),
         h('h1', null, editingId ? 'Modifier la facture' : 'Vérifier la facture')),
-      heard, assistantBox, datalist,
+      heard, assistantBox, correctBtn, correctPanel, datalist,
       h('div', { class: 'field' }, h('label', { for: 'client' }, 'Client'), clientInput),
       h('div', { class: 'label', style: { marginBottom: '8px' } }, 'Produits'),
       list,

@@ -117,3 +117,26 @@ test('assistant : information manquante demandée avant « C\'est bon ? »', asy
   assert.equal(draft.items[0].unit_price, 5500);
   assert.match(spoken[spoken.length - 1] || '', /C.est bon/);
 });
+
+test('commandes de correction : nom du client, quantité avec unité, autre produit', () => {
+  const d = draftOf('Ibrahim, 20 sacs de ciment à 5500 francs, 10 cartons de savon à 2000 francs, 10 tôles à 4000 francs');
+  let r = run(d, "Change le nom du client, c'est Moussa.");
+  assert.equal(r.c.type, 'set_client'); assert.equal(r.draft.client, 'Moussa');
+  r = run(d, 'La quantité de savon est 20 cartons, pas 10.');
+  assert.equal(r.c.type, 'set_qty'); assert.equal(r.draft.items[1].qty, 20);
+  assert.equal(draftTotals(r.draft).total, 110000 + 40000 + 40000);
+  r = run(d, 'Ajoute un autre produit.');
+  assert.equal(r.c.type, 'add_blank'); assert.equal(r.draft.items.length, 4); assert.equal(r.draft.items[3].editing, true);
+});
+
+test('correction guidée : question « Quel produit ? » avant de modifier, puis « Autre chose ? »', async () => {
+  let draft = draftOf('Ibrahim, 20 sacs de ciment à 5500 francs, 10 tôles à 4000 francs');
+  const spoken = []; const answers = ['6000', 'les tôles', 'non'];
+  const a = new VoiceAssistant({ getDraft: () => draft, onChange: (d) => { draft = d; }, say: async (t) => spoken.push(t), listen: async () => ({ text: answers.shift() }) });
+  assert.equal(await a.correct(), 'done');
+  assert.ok(spoken.some((t) => /Quel produit/.test(t)), 'question posée avant de modifier');
+  assert.equal(draft.items[0].unit_price, 5500, 'le ciment n’a pas été modifié');
+  assert.equal(draft.items[1].unit_price, 6000, 'seules les tôles ont changé');
+  assert.ok(spoken.some((t) => /Autre chose à corriger/.test(t)));
+  assert.equal(draft.items.length, 2, 'la facture n’est pas refaite');
+});

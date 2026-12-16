@@ -126,6 +126,7 @@ export const frConfirm = {
     else if (change?.kind === 'client') head.push(line(`C’est noté. Client : ${draft.client}.`));
     else if (change?.kind === 'discount') head.push(line(`C’est noté. Remise : ${francs(draft.discount)}.`, `C’est noté. Remise : ${amountToSpeechFr(draft.discount)}.`));
     else if (change?.kind === 'advance') head.push(line(`C’est noté. Avance : ${francs(draft.advance)}.`, `C’est noté. Avance : ${amountToSpeechFr(draft.advance)}.`));
+    else if (change?.kind === 'blank') head.push(line('J’ai ajouté une ligne vide. Dites le produit, la quantité et le prix.'));
     else head.push(line('C’est noté.'));
 
     const full = this.confirmScript(draft);
@@ -136,6 +137,9 @@ export const frConfirm = {
 
   unknownReply: line('Je n’ai pas compris. Dites : c’est bon, ou dites ce qu’il faut changer.'),
   whichItem: line('Quel produit ? Dites son nom.'),
+  correctStart: line('Que voulez-vous corriger ?'),
+  correctMore: line('Autre chose à corriger ?'),
+  correctDone: line('D’accord, c’est corrigé.'),
   deny: line('D’accord. Que voulez-vous changer ?'),
   silence: line('Je n’ai rien entendu. Appuyez sur le micro pour répondre.'),
 };

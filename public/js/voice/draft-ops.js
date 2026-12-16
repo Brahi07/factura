@@ -57,6 +57,11 @@ export function applyCommand(draft, cmd) {
       d.items.push(...added);
       return { draft: d, change: { kind: 'add', item: added[0] } };
     }
+    case 'add_blank': {
+      const blank = { name: '', qty: 1, unit: null, unit_price: null, heard: '', suggested_prices: [], known: null, editing: true };
+      d.items.push(blank);
+      return { draft: d, change: { kind: 'blank', item: blank } };
+    }
     case 'set_client':
       d.client = titleCaseName(cmd.name);
       return { draft: d, change: { kind: 'client' } };

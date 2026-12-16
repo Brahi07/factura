@@ -21,7 +21,11 @@ const ROUTES = [
   { path: '/invoice/:id/edit', load: () => import('../screens/new-invoice.js') },
   { path: '/invoice/:id', load: () => import('../screens/invoice.js') },
   { path: '/chat/:id', load: () => import('../screens/chat.js') },
-  { path: '/admin', load: () => import('../screens/admin.js') },
+  { path: '/suspended', load: () => import('../screens/suspended.js') },
+  { path: '/admin', load: () => import('../screens/admin.js'), admin: true },
+  { path: '/admin/users', load: () => import('../screens/admin-users.js'), admin: true },
+  { path: '/admin/design', load: () => import('../screens/admin-design.js'), admin: true },
+  { path: '/admin/log', load: () => import('../screens/admin-log.js'), admin: true },
 ];
 
 function compile(path) {

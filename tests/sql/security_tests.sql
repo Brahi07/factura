@@ -406,4 +406,129 @@ select public.remember_products('[{"name":"produit en trop"}]'::jsonb);
 select testh.assert_eq('plafond de 500 produits', (select count(*) from public.user_products), 500);
 reset role;
 
+-- ---------------------------------------------------------------------------
+\echo '30. Administration : accès réservé, statistiques réelles, suspension, journal'
+reset role;
+insert into auth.users (id, email) values ('dddddddd-0000-0000-0000-000000000044', 'admin@example.com');
+update public.profiles set is_admin = true, display_name = 'Admin Test' where email = 'admin@example.com';
+set role authenticated;
+select testh.as_user('b2b2b2b2-0000-0000-0000-000000000022');   -- bob : utilisateur ordinaire
+select testh.expect_fail($$select public.admin_overview()$$, 'forbidden');
+select testh.expect_fail($$select public.admin_users('', 10, 0)$$, 'forbidden');
+select testh.expect_fail($$select public.admin_health()$$, 'forbidden');
+select testh.expect_fail($$select public.admin_audit(10)$$, 'forbidden');
+select testh.expect_fail($$select public.admin_series(current_date - 7, current_date, 'day')$$, 'forbidden');
+select testh.expect_fail($$select public.admin_theme_list()$$, 'forbidden');
+select testh.expect_fail($$select public.admin_theme_save(null, 'x', '{"primary":"#112233"}'::jsonb)$$, 'forbidden');
+select testh.expect_fail($$select public.admin_set_suspended('c3c3c3c3-0000-0000-0000-000000000033', true, 'test')$$, 'forbidden');
+-- impossible de s'attribuer le rôle admin ou de se « dé-suspendre »
+select testh.expect_fail($$update public.profiles set is_admin = true where id = auth.uid()$$, 'permission denied');
+select testh.expect_fail($$update public.profiles set suspended_at = null where id = auth.uid()$$, 'permission denied');
+select testh.expect_fail($$select * from public.app_themes$$, 'permission denied');
+select testh.expect_fail($$select * from public.client_errors$$, 'permission denied');
+select testh.expect_fail($$insert into storage.objects (bucket_id, name) values ('theme', 'themes/x/y.png')$$, 'row-level security');
+reset role; set role anon;
+select testh.expect_fail($$select public.admin_overview()$$, 'permission denied');
+select testh.assert_eq('anon peut lire le thème publié (aucun thème pour l''instant)', (public.get_published_theme())::text, 'null');
+reset role;
+-- données réelles pour les statistiques
+insert into public.app_events (id, user_id, kind) values
+  (gen_random_uuid(), 'b2b2b2b2-0000-0000-0000-000000000022', 'visit'),
+  (gen_random_uuid(), 'b2b2b2b2-0000-0000-0000-000000000022', 'share'),
+  (gen_random_uuid(), 'c3c3c3c3-0000-0000-0000-000000000033', 'download'),
+  (gen_random_uuid(), 'c3c3c3c3-0000-0000-0000-000000000033', 'download'),
+  (gen_random_uuid(), 'c3c3c3c3-0000-0000-0000-000000000033', 'voice_dictation');
+create temp table t_exp as select (select count(*) from public.profiles) as p, (select count(*) from public.invoices) as i, (select count(distinct user_id) from public.app_events where created_at >= date_trunc('day', now())) as d;
+grant select on t_exp to authenticated;
+set role authenticated;
+select testh.as_user('b2b2b2b2-0000-0000-0000-000000000022');
+select public.track_event('voice_confirm', gen_random_uuid());
+select testh.expect_fail($$select public.track_event('admin', gen_random_uuid())$$, 'invalid_event');
+select testh.as_user('dddddddd-0000-0000-0000-000000000044');   -- alice : administratrice
+select testh.assert_eq('admin : total inscrits = profils réels', ((public.admin_overview())->'users'->>'total')::bigint, (select p from t_exp));
+select testh.assert_eq('admin : factures = invoices réelles', ((public.admin_overview())->'invoices'->>'total')::bigint, (select i from t_exp));
+select testh.assert_eq('admin : téléchargements comptés', ((public.admin_overview())->'invoices'->>'downloaded')::bigint, 2);
+select testh.assert_eq('admin : partages comptés', ((public.admin_overview())->'invoices'->>'shared')::bigint, 1);
+select testh.assert_eq('admin : usage vocal compté', ((public.admin_overview())->'conversations'->>'voice_confirmations')::bigint, 1);
+select testh.assert_eq('admin : actifs du jour = utilisateurs distincts réels', ((public.admin_overview())->'users'->>'dau')::bigint, (select d from t_exp));
+select testh.assert_eq('admin : séries sur 7 jours', jsonb_array_length(public.admin_series(current_date - 6, current_date, 'day')), 7);
+select testh.assert_eq('admin : série mensuelle', jsonb_array_length(public.admin_series(current_date - 60, current_date, 'month')) >= 2, true);
+select testh.expect_fail($$select public.admin_series(current_date, current_date - 3, 'day')$$, 'invalid_period');
+select testh.assert_eq('admin : recherche par e-mail', jsonb_array_length(public.admin_users('pb@', 10, 0)), 1);
+select testh.assert_eq('admin : la recherche traite % comme un caractère', jsonb_array_length(public.admin_users('%', 10, 0)), 0);
+select testh.assert_eq('admin : santé : base > 0', ((public.admin_health())->>'db_bytes')::bigint > 0, true);
+-- la liste des utilisateurs ne contient jamais de contenu privé
+select testh.assert_eq('admin : pas de champs sensibles dans la liste', (select count(*) from jsonb_object_keys((public.admin_users('pb@', 1, 0))->0) k where k in ('items','body','password','token','phone')), 0);
+-- suspension
+select testh.expect_fail($$select public.admin_set_suspended('dddddddd-0000-0000-0000-000000000044', true, 'moi')$$, 'cannot_suspend_self');
+select public.admin_set_suspended('c3c3c3c3-0000-0000-0000-000000000033', true, 'Abus signalé');
+reset role;
+select testh.assert_eq('carol suspendue', (select suspended_at is not null from public.profiles where email = 'pc@example.com'), true);
+select testh.assert_eq('connexion de carol bloquée (banned_until)', (select banned_until > now() + interval '10 years' from auth.users where email = 'pc@example.com'), true);
+set role authenticated;
+select testh.as_user('c3c3c3c3-0000-0000-0000-000000000033');
+select testh.expect_fail($$insert into public.invoices (owner_id, client_id, client_name, items) values (auth.uid(), gen_random_uuid(), 'X', '[{"name":"a","qty":1,"unit_price":10}]')$$, 'suspended');
+select testh.as_user('dddddddd-0000-0000-0000-000000000044');
+select public.admin_set_suspended('c3c3c3c3-0000-0000-0000-000000000033', false, null);
+reset role;
+select testh.assert_eq('carol réactivée', (select suspended_at is null and (select banned_until from auth.users where email = 'pc@example.com') is null from public.profiles where email = 'pc@example.com'), true);
+-- un admin n'est pas suspendable
+update public.profiles set is_admin = true where email = 'pb@example.com';
+set role authenticated; select testh.as_user('dddddddd-0000-0000-0000-000000000044');
+select testh.expect_fail($$select public.admin_set_suspended('b2b2b2b2-0000-0000-0000-000000000022', true, 'x')$$, 'cannot_suspend_admin');
+reset role; update public.profiles set is_admin = false where email = 'pb@example.com';
+set role authenticated; select testh.as_user('dddddddd-0000-0000-0000-000000000044');
+select testh.assert_eq('journal : suspension et réactivation tracées', (select count(*) from jsonb_array_elements(public.admin_audit(50)) a where a->>'action' in ('admin_suspend','admin_reactivate')), 2);
+reset role;
+
+\echo '31. Thèmes : validation, brouillon, publication, restauration, stockage'
+set role authenticated; select testh.as_user('dddddddd-0000-0000-0000-000000000044');
+select testh.expect_fail($$select public.admin_theme_save(null, 'Mauvais', '{"primary":"red"}'::jsonb)$$, 'invalid_theme_value');
+select testh.expect_fail($$select public.admin_theme_save(null, 'Mauvais', '{"css":"body{display:none}"}'::jsonb)$$, 'invalid_theme_key');
+select testh.expect_fail($$select public.admin_theme_save(null, 'Mauvais', '{"radius_card":999}'::jsonb)$$, 'invalid_theme_value');
+select testh.expect_fail($$select public.admin_theme_save(null, 'Mauvais', '{"chat_bg_image":"https://evil.example/x.png"}'::jsonb)$$, 'invalid_theme_value');
+select testh.expect_fail($$select public.admin_theme_save(null, 'Mauvais', '[1]'::jsonb)$$, 'invalid_theme');
+create temp table t_ids (k text primary key, id uuid);
+grant all on t_ids to authenticated;
+insert into t_ids select 'a', public.admin_theme_save(null, 'Bleu', '{"primary":"#0562D2","radius_card":12,"home_title":"Bonjour <b>chez nous</b>","chat_bg_opacity":40}'::jsonb);
+insert into t_ids select 'b', public.admin_theme_save(null, 'Vert', '{"primary":"#0b8f58","bubble_mine":"#dcf8c6","card_style":"shadow"}'::jsonb);
+select testh.assert_eq('couleur normalisée en minuscules', (select t->'config'->>'primary' from jsonb_array_elements(public.admin_theme_list()) t where t->>'id' = (select id from t_ids where k = 'a')::text), '#0562d2');
+select testh.assert_eq('HTML retiré des textes', (select t->'config'->>'home_title' from jsonb_array_elements(public.admin_theme_list()) t where t->>'id' = (select id from t_ids where k = 'a')::text), 'Bonjour bchez nous/b');
+select testh.assert_eq('rien de publié tant qu''on ne publie pas', (public.get_published_theme())::text, 'null');
+select public.admin_theme_publish((select id from t_ids where k = 'a'));
+select testh.assert_eq('thème A publié', (public.get_published_theme())->>'name', 'Bleu');
+select testh.assert_eq('version 1', ((public.get_published_theme())->>'version')::bigint, 1);
+select public.admin_theme_publish((select id from t_ids where k = 'b'));
+select testh.assert_eq('thème B publié', (public.get_published_theme())->>'name', 'Vert');
+select testh.assert_eq('A archivé (pas supprimé)', (select t->>'status' from jsonb_array_elements(public.admin_theme_list()) t where t->>'id' = (select id from t_ids where k = 'a')::text), 'archived');
+select testh.expect_fail($$select public.admin_theme_delete_draft((select id from t_ids where k = 'a'))$$, 'not_a_draft');
+select testh.expect_fail($$select public.admin_theme_publish((select id from t_ids where k = 'b'))$$, 'already_published');
+select public.admin_theme_publish((select id from t_ids where k = 'a'));  -- restauration de l'ancien thème
+select testh.assert_eq('restauration : A de nouveau publié', (public.get_published_theme())->>'name', 'Bleu');
+select testh.assert_eq('restauration : version incrémentée', ((public.get_published_theme())->>'version')::bigint, 3);
+select testh.assert_eq('un seul thème publié', (select count(*) from jsonb_array_elements(public.admin_theme_list()) t where t->>'status' = 'published'), 1);
+select testh.as_user('b2b2b2b2-0000-0000-0000-000000000022');
+select testh.assert_eq('un autre compte voit le thème publié', (public.get_published_theme())->'config'->>'primary', '#0562d2');
+select testh.as_user('dddddddd-0000-0000-0000-000000000044');
+select testh.assert_eq('journal : publication, restauration tracées', (select count(*) from jsonb_array_elements(public.admin_audit(100)) a where a->>'action' in ('admin_theme_publish','admin_theme_restore')), 3);
+select public.admin_theme_unpublish();
+select testh.assert_eq('retour au design d''origine', (public.get_published_theme())::text, 'null');
+-- stockage : seul un admin écrit dans le bucket « theme »
+insert into storage.objects (bucket_id, name, owner) values ('theme', 'themes/aaaaaaaa-0000-0000-0000-00000000000a/bg.webp', auth.uid());
+reset role;
+select testh.assert_eq('admin : image de fond enregistrée', (select count(*) from storage.objects where bucket_id = 'theme'), 1);
+set role authenticated;
+select testh.as_user('b2b2b2b2-0000-0000-0000-000000000022');
+select testh.expect_fail($$insert into storage.objects (bucket_id, name, owner) values ('theme', 'themes/x/pirate.webp', auth.uid())$$, 'row-level security');
+delete from storage.objects where bucket_id = 'theme';
+reset role;
+select testh.assert_eq('utilisateur ordinaire ne supprime pas l''image', (select count(*) from storage.objects where bucket_id = 'theme'), 1);
+set role authenticated; select testh.as_user('b2b2b2b2-0000-0000-0000-000000000022');
+select testh.assert_eq('erreur client signalée', (select 1::bigint from (select public.report_client_error('TypeError: x is undefined', 'app.js:1')) q), 1);
+reset role;
+select testh.assert_eq('erreur enregistrée', (select count(*) from public.client_errors), 1);
+set role authenticated; select testh.as_user('dddddddd-0000-0000-0000-000000000044');
+select testh.assert_eq('admin lit les erreurs (24 h)', ((public.admin_health())->>'errors_24h')::bigint, 1);
+reset role;
+
 \echo 'TOUS LES TESTS SQL SONT PASSÉS'

@@ -3,6 +3,7 @@
 // Aucune dépendance au navigateur : la voix (say) et l'écoute (listen) sont injectées -> testable.
 import frLang from './lang/fr.js';
 import { interpretCommand } from './commands.js';
+import { findItemByMention } from './product-match.js';
 import { applyCommand } from './draft-ops.js';
 import { numberWordsToDigits, normalizeDigits } from './parse-dictation.js';
 
@@ -35,7 +36,70 @@ export class VoiceAssistant {
    * @param {(state:string) => void} [o.onState]  speaking | listening | idle
    * @param {() => Array} [o.getProducts]
    */
-  constructor(o) { Object.assign(this, { onLine: () => {}, onState: () => {}, getProducts: () => [] }, o); this.stopped = false; this.current = null; }
+  constructor(o) { Object.assign(this, { onLine: () => {}, onState: () => {}, getProducts: () => [] }, o); this.stopped = false; this.current = null; this.pending = null; }
+
+  /** Interprète une réponse ; gère la question « Quel produit ? » posée juste avant (commande en attente). */
+  _interpret(text, draft) {
+    if (this.pending) {
+      const idx = findItemByMention(String(text), draft.items);
+      if (idx >= 0) {
+        const p = this.pending; this.pending = null;
+        return p.type === 'set_price' ? { type: 'set_price', index: idx, price: p.price } : { type: 'set_qty', index: idx, qty: p.qty };
+      }
+      if (/^(?:non|laisse|annule|tant pis|rien)/i.test(String(text).trim())) { this.pending = null; return { type: 'cancel' }; }
+    }
+    const cmd = interpretCommand(text, draft, { products: this.getProducts() });
+    if (cmd.type === 'ambiguous' && cmd.reason === 'which_item' && cmd.price != null) this.pending = { type: 'set_price', price: cmd.price };
+    else if (cmd.type !== 'ambiguous') this.pending = null;
+    return cmd;
+  }
+
+  /**
+   * Mode « Corriger ma facture » : pas de présentation complète. On demande ce qu'il faut changer, on applique la
+   * correction demandée (sans refaire la facture), on annonce la nouvelle ligne et le total, puis « Autre chose ? ».
+   * @returns {'done'|'stopped'|'no_voice'}
+   */
+  async correct() {
+    this.stopped = false; this.pending = null;
+    let toSay = [fr.correctStart];
+    let silences = 0; let unknowns = 0;
+    while (!this.stopped) {
+      await this._speak(toSay);
+      if (this.stopped) return 'stopped';
+      this.onState('listening');
+      this.current = this.listen();
+      const res = await this.current; this.current = null;
+      if (this.stopped) return 'stopped';
+      if (res.error === 'unsupported' || res.error === 'not-allowed' || res.error === 'service-not-allowed') { this.onState('idle'); return 'no_voice'; }
+      if (!res.text) {
+        silences += 1;
+        if (silences >= 2) { this.onLine(fr.silence, 'assistant'); this.onState('idle'); return 'stopped'; }
+        toSay = [fr.correctStart]; continue;
+      }
+      silences = 0;
+      this.onLine({ show: `« ${res.text} »` }, 'user');
+      const draft = this.getDraft();
+      const cmd = this._interpret(res.text, draft);
+      if (['confirm', 'deny', 'cancel'].includes(cmd.type)) { this.onState('idle'); await this._speak([fr.correctDone]); return 'done'; }
+      if (cmd.type === 'repeat') { const sc = fr.confirmScript(draft); toSay = [...sc.lines, fr.correctMore]; continue; }
+      if (cmd.type === 'ambiguous') {
+        toSay = [cmd.reason === 'remove_all' ? { show: 'Je ne supprime pas tout. Quel produit ?', say: 'Je ne supprime pas tout. Quel produit ?' } : cmd.reason === 'no_such_item' ? { show: 'Je ne trouve pas ce produit dans la facture.', say: 'Je ne trouve pas ce produit dans la facture.' } : fr.whichItem];
+        continue;
+      }
+      const applied = applyCommand(draft, cmd);
+      if (!applied.change) {
+        unknowns += 1; toSay = [fr.unknownReply];
+        if (unknowns >= 3) { this.onState('idle'); return 'stopped'; }
+        continue;
+      }
+      unknowns = 0;
+      this.onChange(applied.draft, applied.change);
+      const after = fr.afterChangeScript(applied.draft, applied.change);
+      toSay = [...after.lines, after.needs !== 'confirm' && applied.change.kind !== 'blank' ? after.ask : fr.correctMore];
+      if (applied.change.kind === 'blank') { this.onState('idle'); await this._speak(after.lines); return 'done'; }
+    }
+    return 'stopped';
+  }
 
   stop() { this.stopped = true; this.current?.cancel?.(); this.onState('idle'); }
 
@@ -74,7 +138,7 @@ export class VoiceAssistant {
       const draft = this.getDraft();
       let cmd = script.needs !== 'confirm' && script.needs !== 'items' && script.needs !== 'name' ? answerForNeed(script.needs, script.index, res.text) : null;
       if (script.needs === 'name' && !/^(?:oui|non|c.?est bon)/i.test(res.text.trim())) cmd = { type: 'rename', index: script.index, name: res.text.trim().replace(/[.!?]+$/, '') };
-      if (!cmd) cmd = interpretCommand(res.text, draft, { products: this.getProducts() });
+      if (!cmd) cmd = this._interpret(res.text, draft);
 
       if (cmd.type === 'confirm') {
         if (script.needs === 'confirm') return 'confirmed';

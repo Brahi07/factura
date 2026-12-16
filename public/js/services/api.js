@@ -123,3 +123,26 @@ export async function exportMyData() {
 export const listProducts = () => rest('user_products?select=id,name,unit,aliases,prices,uses,last_used_at&order=last_used_at.desc&limit=500');
 export const rememberProducts = (items) => rpc('remember_products', { p_items: items }, { expect: 'none' });
 export const deleteProduct = (id) => rest(`user_products?id=eq.${id}`, { method: 'DELETE', expect: 'none' });
+
+// ---------- Administration (chaque fonction vérifie le rôle côté serveur) ----------
+export const reportClientError = (message, source) => rpc('report_client_error', { p_message: String(message || '').slice(0, 300), p_source: source ? String(source).slice(0, 200) : null }, { expect: 'none' });
+export const getPublishedTheme = () => rpc('get_published_theme', {});
+export const adminOverview = () => rpc('admin_overview', {});
+export const adminSeries = (from, to, bucket) => rpc('admin_series', { p_from: from, p_to: to, p_bucket: bucket });
+export const adminHealth = () => rpc('admin_health', {});
+export const adminUsers = (query, limit = 25, offset = 0) => rpc('admin_users', { p_query: query || '', p_limit: limit, p_offset: offset });
+export const adminSetSuspended = (id, suspended, reason) => rpc('admin_set_suspended', { p_user: id, p_suspended: suspended, p_reason: reason || null }, { expect: 'none' });
+export const adminAudit = (limit = 50) => rpc('admin_audit', { p_limit: limit });
+export const adminThemeList = () => rpc('admin_theme_list', {});
+export const adminThemeSave = (id, name, config) => rpc('admin_theme_save', { p_id: id || null, p_name: name, p_config: config });
+export const adminThemePublish = (id) => rpc('admin_theme_publish', { p_id: id });
+export const adminThemeUnpublish = () => rpc('admin_theme_unpublish', {}, { expect: 'none' });
+export const adminThemeDeleteDraft = (id) => rpc('admin_theme_delete_draft', { p_id: id }, { expect: 'none' });
+export async function uploadThemeImage(blob, ext) {
+  const path = `themes/${uuid()}/${uuid().slice(0, 8)}.${ext}`;
+  await request(`/storage/v1/object/theme/${path}`, {
+    method: 'POST', body: blob, rawBody: true, headers: { 'Content-Type': blob.type, 'x-upsert': 'false' }, timeout: 30000,
+  });
+  return path;
+}
+export const themeImageUrl = (path) => publicStorageUrl('theme', path);

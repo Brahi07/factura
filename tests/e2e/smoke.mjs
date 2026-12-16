@@ -330,15 +330,15 @@ try {
   step('10. Administration : accès refusé aux non-administrateurs');
   await page.goto(`${BASE}/#/admin`);
   await page.waitForSelector('.banner.error');
-  ok((await text('.banner.error')).includes('réservé'), 'utilisateur ordinaire : accès refusé');
+  ok((await text('.banner.error')).includes('réservé aux administrateurs'), 'utilisateur ordinaire : accès refusé');
   const me = [...backend.state.profiles.values()].find((p) => p.email === 'ibrahim@example.com');
   me.is_admin = true;
   await page.goto(`${BASE}/#/messages`); await page.goto(`${BASE}/#/admin`);
-  await page.waitForSelector('.stat');
-  ok(await page.locator('.stat').count() === 4, 'administrateur : 4 indicateurs');
+  await page.waitForSelector('.stat-tile');
+  ok(await page.locator('.stat-grid').count() >= 4, 'administrateur : groupes d’indicateurs affichés');
   await page.waitForSelector('.chart-wrap svg');
   await shot('13-admin');
-  ok(await page.locator('.chart-wrap svg').count() === 3, 'trois graphiques de progression');
+  ok(await page.locator('.chart-wrap svg').count() === 5, 'cinq graphiques d’évolution');
 
   step('11. Service worker et hors-ligne');
   await page.goto(`${BASE}/#/home`);

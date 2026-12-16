@@ -1,5 +1,6 @@
 // Accueil : salutation, grande carte « Nouvelle facture », accès rapide, dernières factures.
 import { h } from '../core/dom.js';
+import { themeText } from '../services/theme.js';
 import { icon } from '../core/icons.js';
 import { store } from '../core/store.js';
 import { formatCfa, formatDate, invoiceNumber } from '../core/format.js';
@@ -72,8 +73,8 @@ export default async function home() {
     h('header', { class: 'home-head' },
       h('div', { class: 'logo' }, 'FACTURA'),
       h('a', { class: 'icon-btn soft avatar-btn', href: '#/profile', 'aria-label': 'Mon profil' }, profile.avatar_url ? avatar(profile.display_name, profile.avatar_url, 'sm') : icon('user', { size: 26 }))),
-    h('h1', { class: 'greet' }, `Bonjour ${firstName} 👋`),
-    h('p', { class: 'greet-sub' }, 'Prêt à créer une nouvelle facture ?'),
+    h('h1', { class: 'greet' }, themeText('home_title', 'Bonjour {prenom} 👋', { prenom: firstName })),
+    h('p', { class: 'greet-sub' }, themeText('home_subtitle', 'Prêt à créer une nouvelle facture ?')),
     installSlot,
     pendingSlot,
     h('a', { class: 'hero', href: '#/new', 'aria-label': 'Nouvelle facture, appuyez pour parler' },

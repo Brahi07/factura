@@ -5,7 +5,7 @@
  *  - seules les requêtes GET de même origine sont interceptées. */
 
 // BUILD:START
-const VERSION = '371797e89ee4';
+const VERSION = '0a8e56b98630';
 const PRECACHE = [
   "./",
   "assets/icons/apple-touch-icon.png",
@@ -23,6 +23,9 @@ const PRECACHE = [
   "js/core/store.js",
   "js/core/toast.js",
   "js/main.js",
+  "js/screens/admin-design.js",
+  "js/screens/admin-log.js",
+  "js/screens/admin-users.js",
   "js/screens/admin.js",
   "js/screens/chat.js",
   "js/screens/forgot.js",
@@ -38,6 +41,7 @@ const PRECACHE = [
   "js/screens/products.js",
   "js/screens/profile.js",
   "js/screens/signup.js",
+  "js/screens/suspended.js",
   "js/services/analytics.js",
   "js/services/api.js",
   "js/services/auth.js",
@@ -47,6 +51,8 @@ const PRECACHE = [
   "js/services/outbox.js",
   "js/services/pin.js",
   "js/services/products.js",
+  "js/services/theme.js",
+  "js/ui/admin-shell.js",
   "js/ui/auth-form.js",
   "js/ui/components.js",
   "js/ui/contact-picker.js",

@@ -18,6 +18,7 @@ import { getOutboxItem, removeFromOutbox, flushOutbox } from '../services/outbox
 import * as kv from '../services/kv.js';
 import { currentUser } from '../services/auth.js';
 import { uuid, isUuid } from '../core/dom.js';
+import { trackUsage } from '../services/analytics.js';
 
 export default async function invoiceScreen({ params, query, navigate, back }) {
   const profile = store.get('profile') || {};
@@ -86,14 +87,16 @@ export default async function invoiceScreen({ params, query, navigate, back }) {
     try {
       const { blob, file } = await makeFile(kind);
       downloadBlob(blob, file.name);
+      trackUsage('download');
       toast(kind === 'pdf' ? 'PDF enregistré.' : 'Image enregistrée.', { type: 'success' });
     } catch { toast('Téléchargement impossible.', { type: 'error' }); }
   }
   async function shareFile(kind) {
     try {
       const { blob, file } = await makeFile(kind);
-      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: `Facture ${view.client_name}` }); return; }
+      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: `Facture ${view.client_name}` }); trackUsage('share'); return; }
       downloadBlob(blob, file.name);
+      trackUsage('share');
       toast('Fichier enregistré : joignez-le dans WhatsApp ou un message.', { type: 'success' });
     } catch (e) { if (e?.name !== 'AbortError') toast('Partage impossible.', { type: 'error' }); }
   }

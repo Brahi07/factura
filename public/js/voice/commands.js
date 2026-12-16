@@ -12,7 +12,7 @@ const REPEAT = /^(?:repete|repeter|repetez|encore|redis|relis|relire|pardon|quoi
 
 const REMOVE = /^(?:supprime|supprimer|enleve|enlever|retire|retirer|efface|effacer|annule|enlevez|supprimez|retirez|ote|otez)\s+(?:moi\s+)?(.+)$/;
 const ADD = /^(?:ajoute|ajouter|ajoutez|rajoute|rajouter|mets|mettez|met|il\s+faut\s+ajouter|je\s+veux\s+ajouter|ajoute-moi|ajoute\s+moi|et\s+aussi|aussi)\s+(.+)$/;
-const SET_CLIENT = /^(?:le\s+)?(?:nom\s+du\s+)?client\s+(?:c['’]est|est|:)?\s*(.+)$|^(?:c['’]est\s+pour|la\s+facture\s+est\s+pour|facture\s+pour|pour)\s+(.+)$|^(?:change|changer|modifie|modifier|corrige|corriger)\s+(?:le\s+)?(?:nom\s+du\s+)?client\s+(?:en|par|pour|:)?\s*(.+)$/;
+const SET_CLIENT = /^(?:change|changer|modifie|modifier|corrige|corriger)\s+(?:le\s+)?nom\s+(?:du\s+)?client\s*[,:]?\s*(?:c['’]est|en|par|:)?\s*(.+)$|^(?:le\s+)?(?:nom\s+du\s+)?client\s+(?:c['’]est|est|:)?\s*(.+)$|^(?:c['’]est\s+pour|la\s+facture\s+est\s+pour|facture\s+pour|pour)\s+(.+)$|^(?:change|changer|modifie|modifier|corrige|corriger)\s+(?:le\s+)?(?:nom\s+du\s+)?client\s+(?:en|par|pour|:)?\s*(.+)$/;
 const DISCOUNT = /(?:remise|reduction|rabais)\s+(?:de\s+|est\s+(?:de\s+)?|:)?\s*(\d+)/;
 const ADVANCE = /(?:avance|acompte)\s+(?:de\s+|est\s+(?:de\s+)?|:)?\s*(\d+)|(?:il\s+|elle\s+)?a\s+(?:deja\s+)?(?:paye|verse|donne)\s+(?:de\s+)?(\d+)/;
 const PRICE_WORD = /\b(?:prix|coute|coûte|vaut|tarif)\b/;
@@ -57,10 +57,13 @@ export function interpretCommand(heard, draft, opts = {}) {
   m = d.match(ADVANCE);
   if (m) return { type: 'set_advance', amount: Number(m[1] || m[2]) };
 
+  // Ajouter un produit vide à remplir (« ajoute un autre produit »)
+  if (/^(?:ajoute|ajouter|rajoute|mets|met)\s+(?:un|une)\s+(?:autre\s+|nouveau\s+|nouvelle\s+)?(?:produit|article|ligne)\s*$/.test(t)) return { type: 'add_blank' };
+
   // Client
   m = t.match(SET_CLIENT);
   if (m && !/\d/.test(m.slice(1).find(Boolean) || '')) {
-    const name = (m[1] || m[2] || m[3] || '').trim();
+    const name = (m[1] || m[2] || m[3] || m[4] || '').trim();
     if (name && name.split(' ').length <= 5) return { type: 'set_client', name: name.replace(/\b\w/g, (c) => c.toUpperCase()) };
   }
 

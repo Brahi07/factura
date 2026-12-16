@@ -46,6 +46,9 @@ export async function flush() {
   } finally { flushing = false; }
 }
 
+/** Usage fonctionnel anonyme (partage, téléchargement, voix) : un compteur, jamais le contenu. */
+export const trackUsage = (kind) => enqueue(kind, uuid());
+
 function touchVisit() {
   const now = Date.now();
   const last = Number(ls.get(ACTIVE_KEY) || 0);

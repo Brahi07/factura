@@ -12,6 +12,7 @@ import { isPinEnabled, removePin } from './services/pin.js';
 import { clearCorrections } from './services/corrections.js';
 import { loadProducts, resetProducts } from './services/products.js';
 import { tabbar } from './ui/components.js';
+import { startTheme, getPreview, setPreview } from './services/theme.js';
 import { messageFor } from './core/errors.js';
 
 const view = $('#view');
@@ -19,6 +20,16 @@ const app = $('#app');
 let lastUid = null;
 let servicesStarted = false;
 let tabs;
+
+// ---------- Rapport d'erreurs côté client (alimente le tableau de bord admin) ----------
+let errCount = 0;
+function reportError(message, source) {
+  if (!store.get('session') || !navigator.onLine || errCount >= 5) return;
+  errCount += 1;
+  api.reportClientError(String(message || 'erreur').slice(0, 300), String(source || '').slice(0, 120)).catch(() => {});
+}
+window.addEventListener('error', (e) => reportError(e.message, `${(e.filename || '').split('/').pop()}:${e.lineno || 0}`));
+window.addEventListener('unhandledrejection', (e) => reportError(e.reason?.message || e.reason, 'promise'));
 
 // ---------- Service worker (hors-ligne + installation) ----------
 function registerServiceWorker() {
@@ -94,6 +105,7 @@ async function afterLogin() {
     if (owner !== s.user.id) await kv.set('cache-owner', s.user.id);
   } catch { /* stockage indisponible */ }
   try { await loadProfile(); } catch (e) { toast(messageFor(e), { type: 'error' }); }
+  if (store.get('profile')?.suspended_at) return; // compte suspendu : aucun service de fond
   if (!servicesStarted) {
     servicesStarted = true;
     startOutboxSync();
@@ -149,6 +161,11 @@ async function boot() {
   registerServiceWorker();
   if (!isConfigured()) { renderSetup(); return; }
   setupOfflineBar();
+  startTheme();
+  if (getPreview()) {
+    const bar = h('div', { class: 'preview-bar', id: 'preview-bar' }, 'Aperçu non publié ', h('button', { class: 'btn small', type: 'button', id: 'btn-exit-preview', onClick: () => { setPreview(null); bar.remove(); } }, 'Quitter l’aperçu'));
+    document.body.append(bar);
+  }
 
   // Retour après clic sur le lien reçu par e-mail : à traiter AVANT le routeur (qui renverrait vers /login).
   const link = await handleAuthRedirect();
@@ -167,13 +184,15 @@ async function boot() {
       if (s && store.get('recovery')) return route.path === '/reset-password' ? null : '/reset-password'; // mot de passe à définir d'abord
       if (route.public) return s ? '/home' : null;
       if (!s) return '/login';
+      if (p?.suspended_at) return route.path === '/suspended' ? null : '/suspended';
+      if (route.path === '/suspended') return '/home';
       if (route.path === '/reset-password') return '/home';
       if (p && !p.onboarded && route.path !== '/onboarding') return '/onboarding';
       if (p?.onboarded && route.path === '/onboarding') return '/home';
       return null;
     },
     onRoute(route) {
-      tabs.hidden = !route.tab;
+      tabs.hidden = !route.tab || !!store.get('profile')?.suspended_at;
       if (route.tab) tabs.setActive(route.tab);
     },
   });

@@ -34,7 +34,12 @@ export function createBackend() {
     log: [],
     failNextInvoice: null,
     offline: false,
+    themes: [],             // app_themes (config validée comme la liste blanche SQL)
+    storage: new Map(),     // bucket theme
+    clientErrors: [],
+    audit: [],
   };
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   const ME = { current: null };
 
   function ensureUser(email) {
@@ -181,6 +186,14 @@ export function createBackend() {
     }
     if (path === '/auth/v1/logout') return reply(204, null);
 
+    if (path === '/rest/v1/rpc/get_published_theme') {
+      const t = state.themes.find((x) => x.status === 'published');
+      return reply(200, t ? { id: t.id, name: t.name, version: t.version, published_at: t.published_at, config: t.config } : null);
+    }
+    if (path.startsWith('/storage/v1/object/public/theme/')) {
+      const ok = state.storage.has(path.replace('/storage/v1/object/public/theme/', ''));
+      return route.fulfill({ status: ok ? 200 : 404, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: ok ? PNG : '' });
+    }
     const me = uidFrom(headers);
     if (!me) return reply(401, { message: 'JWT missing' });
     ME.current = me;
@@ -255,7 +268,7 @@ export function createBackend() {
       }
       return reply(204, null);
     }
-    if (rpc === 'track_event') { state.events.push({ kind: body.p_kind, id: body.p_event_id }); return reply(204, null); }
+    if (rpc === 'track_event') { if (state.profiles.get(me)?.suspended_at) return reply(204, null); state.events.push({ kind: body.p_kind, id: body.p_event_id }); return reply(204, null); }
     if (rpc === 'my_conversations') {
       return reply(200, state.conversations.filter((c) => c.user_a === me || c.user_b === me)
         .map((c) => conversationView(c, me)).filter((v) => v.last_kind || state.conversations.find((c) => c.id === v.conversation_id).created_by === me));
@@ -289,8 +302,15 @@ export function createBackend() {
       const series = Array.from({ length: body.p_days }, (_, i) => ({ day: new Date(Date.now() - (body.p_days - 1 - i) * 864e5).toISOString().slice(0, 10), visit: i % 3, install: i === 5 ? 1 : 0, invoice: i % 4 }));
       return reply(200, { generated_at: new Date().toISOString(), first_event_at: new Date(Date.now() - 40 * 864e5).toISOString(), users_total: state.profiles.size, totals: { visit: 51, install: 1, invoice: 10 }, today: { visit: 1, install: 0, invoice: 0 }, series });
     }
+    if (rpc?.startsWith('admin_') || rpc === 'report_client_error') return adminRpc(rpc, body, me, reply);
     if (rpc === 'delete_my_account') { state.profiles.delete(me); return reply(204, null); }
     if (rpc === 'submit_corrections') return reply(204, null);
+
+    if (method === 'POST' && path.startsWith('/storage/v1/object/theme/')) {
+      if (!state.profiles.get(me)?.is_admin || state.profiles.get(me)?.suspended_at) return reply(403, { message: 'new row violates row-level security policy' });
+      state.storage.set(path.replace('/storage/v1/object/theme/', ''), true);
+      return reply(200, { Key: path });
+    }
 
     // ---------- Messages ----------
     if (path === '/rest/v1/messages') {
@@ -320,6 +340,64 @@ export function createBackend() {
     }
 
     return reply(404, { message: `mock: route non gérée ${method} ${path}` });
+  }
+
+  function adminRpc(rpc, body, me, reply) {
+    if (rpc === 'report_client_error') { state.clientErrors.push({ at: new Date().toISOString(), message: body.p_message, source: body.p_source }); return reply(204, null); }
+    const p = state.profiles.get(me);
+    if (!p?.is_admin || p.suspended_at) return reply(403, { code: '42501', message: 'forbidden' });
+    const now = new Date(); const d0 = new Date(now.toISOString().slice(0, 10)).getTime();
+    const profs = [...state.profiles.values()];
+    const stamp = (a) => a.map((x) => ({ ...x, t: new Date(x.created_at).getTime() }));
+    const log = (action, entity, id, meta) => state.audit.push({ at: now.toISOString(), action, entity, entity_id: id, admin: p.display_name || p.email, meta });
+    const validate = (c) => {
+      const KEYS = ['primary', 'primary_dark', 'page_bg', 'text', 'text_muted', 'button_bg', 'button_text', 'nav_bg', 'nav_active', 'chat_bg_color', 'bubble_mine', 'bubble_mine_text', 'bubble_other', 'bubble_other_text', 'input_bg', 'input_border', 'voice_bg', 'voice_wave', 'card_bg', 'radius_card', 'radius_button', 'radius_input', 'radius_bubble', 'chat_bg_opacity', 'card_style', 'button_style', 'voice_style', 'home_title', 'home_subtitle', 'welcome_text', 'chat_bg_image', 'logo'];
+      for (const k of Object.keys(c || {})) if (!KEYS.includes(k)) throw Object.assign(new Error(`invalid_theme_key:${k}`), { bad: true });
+      return c || {};
+    };
+    try {
+      if (rpc === 'admin_overview') {
+        const inv = state.invoices; const ev = (k) => state.events.filter((e) => e.kind === k).length;
+        return reply(200, { generated_at: now.toISOString(), tracking_since: state.events.length ? now.toISOString() : null,
+          users: { total: profs.length, suspended: profs.filter((x) => x.suspended_at).length, today: stamp(profs).filter((x) => x.t >= d0).length, week: profs.length, month: profs.length, dau: new Set(state.events.map((e) => e.user).filter(Boolean)).size, mau: new Set(state.events.map((e) => e.user).filter(Boolean)).size },
+          invoices: { total: inv.length, today: inv.length, week: inv.length, month: inv.length, by_voice: inv.filter((i) => i.source === 'voice').length, shared: ev('share'), downloaded: ev('download') },
+          conversations: { total: state.conversations.length, active_today: 0, messages_today: state.messages.length, messages_total: state.messages.length, voice_messages: state.messages.filter((m) => m.kind === 'voice').length, voice_dictations: ev('voice_dictation'), voice_confirmations: ev('voice_confirm') } });
+      }
+      if (rpc === 'admin_series') {
+        const n = Math.min(60, Math.max(1, Math.round((new Date(body.p_to) - new Date(body.p_from)) / 864e5) + 1));
+        return reply(200, Array.from({ length: n }, (_, i) => ({ bucket: new Date(new Date(body.p_from).getTime() + i * 864e5).toISOString().slice(0, 10), new_users: i === n - 1 ? profs.length : 0, invoices: i === n - 1 ? state.invoices.length : 0, messages: 0, active: 0, voice: 0 })));
+      }
+      if (rpc === 'admin_health') return reply(200, { generated_at: now.toISOString(), db_bytes: 12 * 1024 * 1024, storage_bytes: 2048, storage_objects: state.storage.size, connections: 3, rows: {}, errors_24h: state.clientErrors.length, errors_7d: state.clientErrors.length, recent_errors: state.clientErrors });
+      if (rpc === 'admin_users') {
+        const q = String(body.p_query || '').toLowerCase();
+        return reply(200, profs.filter((x) => !q || x.email.includes(q) || (x.display_name || '').toLowerCase().includes(q)).map((x) => ({ id: x.id, display_name: x.display_name, shop_name: x.shop_name, email: x.email, created_at: x.created_at, suspended_at: x.suspended_at || null, suspended_reason: x.suspended_reason || null, is_admin: x.is_admin, invoices: state.invoices.filter((i) => i.owner_id === x.id).length, voice_invoices: 0, last_active: null })));
+      }
+      if (rpc === 'admin_set_suspended') {
+        const t = state.profiles.get(body.p_user);
+        if (!t || t.id === me || t.is_admin) return reply(403, { code: '42501', message: 'forbidden' });
+        t.suspended_at = body.p_suspended ? now.toISOString() : null; t.suspended_reason = body.p_suspended ? body.p_reason : null;
+        log(body.p_suspended ? 'admin_suspend' : 'admin_reactivate', 'user', t.id, { reason: body.p_reason });
+        return reply(204, null);
+      }
+      if (rpc === 'admin_audit') return reply(200, [...state.audit].reverse());
+      if (rpc === 'admin_theme_list') return reply(200, state.themes.map((t) => ({ ...t })));
+      if (rpc === 'admin_theme_save') {
+        const cfg = validate(body.p_config); let t = state.themes.find((x) => x.id === body.p_id && x.status === 'draft');
+        if (!t) { t = { id: randomUUID(), status: 'draft', version: 0, created_at: now.toISOString() }; state.themes.push(t); }
+        Object.assign(t, { name: body.p_name, config: cfg, updated_at: now.toISOString(), published_at: t.published_at || null }); log('admin_theme_save', 'theme', t.id, { name: t.name });
+        return reply(200, t.id);
+      }
+      if (rpc === 'admin_theme_publish') {
+        const t = state.themes.find((x) => x.id === body.p_id); if (!t || t.status === 'published') return reply(400, { message: 'theme_not_found' });
+        const was = t.status; state.themes.filter((x) => x.status === 'published').forEach((x) => { x.status = 'archived'; });
+        t.status = 'published'; t.version = Math.max(0, ...state.themes.map((x) => x.version)) + 1; t.published_at = t.updated_at = now.toISOString();
+        log(was === 'archived' ? 'admin_theme_restore' : 'admin_theme_publish', 'theme', t.id, { name: t.name });
+        return reply(200, { id: t.id, version: t.version });
+      }
+      if (rpc === 'admin_theme_unpublish') { state.themes.filter((x) => x.status === 'published').forEach((x) => { x.status = 'archived'; }); log('admin_theme_reset', 'theme', '-', {}); return reply(204, null); }
+      if (rpc === 'admin_theme_delete_draft') { state.themes = state.themes.filter((x) => !(x.id === body.p_id && x.status === 'draft')); return reply(204, null); }
+    } catch (e) { if (e.bad) return reply(400, { message: e.message }); throw e; }
+    return reply(404, { message: `mock: rpc admin inconnue ${rpc}` });
   }
 
   return {

@@ -1,5 +1,6 @@
 // Connexion : e-mail + mot de passe. Aucun e-mail n'est envoyé à la connexion.
 import { h } from '../core/dom.js';
+import { themeText } from '../services/theme.js';
 import { isEmail } from '../core/format.js';
 import { messageFor } from '../core/errors.js';
 import { store } from '../core/store.js';
@@ -58,7 +59,7 @@ export default async function login({ navigate }) {
 
   root.replaceChildren(authLayout(
     h('h1', null, 'Bon retour 👋'),
-    h('p', { class: 'lead' }, 'Connectez-vous avec votre adresse email et votre mot de passe.'),
+    h('p', { class: 'lead' }, themeText('welcome_text', 'Connectez-vous avec votre adresse email et votre mot de passe.')),
     notice ? h('div', { class: 'notice', role: 'status' }, notice) : null,
     form,
     extra,

@@ -1,129 +1,69 @@
-// Administration (réservée au rôle is_admin, vérifié CÔTÉ SERVEUR par admin_stats).
-import { h, svg } from '../core/dom.js';
-import { icon } from '../core/icons.js';
-import { messageFor } from '../core/errors.js';
+// Tableau de bord administrateur : statistiques RÉELLES uniquement (comptes et compteurs, jamais de contenu privé).
+import { h } from '../core/dom.js';
 import { formatDateTime } from '../core/format.js';
-import { adminStats } from '../services/api.js';
-import { topbar } from '../ui/components.js';
+import * as api from '../services/api.js';
+import { adminShell, barChart, errorBox } from '../ui/admin-shell.js';
 
-const METRICS = [
-  { key: 'visit', label: 'Visites', icon: 'eye', color: '#0562d2' },
-  { key: 'install', label: 'Installations détectées', icon: 'phone', color: '#0b8f58' },
-  { key: 'invoice', label: 'Factures générées', icon: 'file', color: '#111827' },
-];
-const PERIODS = [
-  { id: 'today', label: 'Aujourd’hui', days: 1 },
-  { id: '7', label: '7 derniers jours', days: 7 },
-  { id: '30', label: '30 derniers jours', days: 30 },
+const MB = 1024 * 1024;
+const fmtBytes = (b) => (b >= 1024 * MB ? `${(b / 1024 / MB).toFixed(2)} Go` : `${(b / MB).toFixed(1)} Mo`);
+const iso = (d) => d.toISOString().slice(0, 10);
+const CHARTS = [
+  ['new_users', 'Nouveaux utilisateurs', '#0562d2'], ['active', 'Utilisateurs actifs', '#0b8f58'],
+  ['invoices', 'Factures créées', '#111827'], ['messages', 'Messages (conversations)', '#7c3aed'], ['voice', 'Usage de la voix', '#c2410c'],
 ];
 
-const sum = (arr, key) => arr.reduce((s, d) => s + d[key], 0);
+const stat = (label, value, id) => h('div', { class: 'stat-tile', id }, h('div', { class: 'n' }, String(value ?? 0)), h('div', { class: 'sub' }, label));
+const group = (title, ...tiles) => h('section', { class: 'admin-group' }, h('h2', { class: 'section-title' }, title), h('div', { class: 'stat-grid' }, ...tiles));
 
-function niceMax(v) {
-  if (v <= 4) return 4;
-  const p = 10 ** Math.floor(Math.log10(v));
-  return Math.ceil(v / p) * p;
-}
+export default async function admin() {
+  const body = h('div', { id: 'admin-body' }, h('p', { class: 'hint' }, 'Chargement…'));
+  const el = adminShell('dash', body);
+  let range = { preset: '30', bucket: 'day' };
+  const chartsBox = h('div', { id: 'admin-charts' });
+  const filters = h('div', { class: 'admin-filters' });
 
-function lineChart(series, key, color, tip) {
-  const W = 640; const H = 230; const L = 40; const R = 16; const T = 14; const B = 36;
-  const max = niceMax(Math.max(...series.map((d) => d[key]), 1));
-  const x = (i) => L + (i * (W - L - R)) / Math.max(1, series.length - 1);
-  const y = (v) => T + (1 - v / max) * (H - T - B);
-  const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `Évolution : ${key}` });
-  for (let t = 0; t <= 4; t += 1) {
-    const v = (max / 4) * t;
-    root.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: '#e5eaf2', 'stroke-width': 1 }));
-    const label = svg('text', { x: L - 8, y: y(v) + 5, 'text-anchor': 'end', 'font-size': 14, fill: '#5b6676' });
-    label.textContent = String(Math.round(v * 10) / 10);
-    root.append(label);
-  }
-  [0, Math.floor((series.length - 1) / 2), series.length - 1].forEach((i, k) => {
-    const label = svg('text', { x: x(i), y: H - 10, 'text-anchor': k === 0 ? 'start' : k === 2 ? 'end' : 'middle', 'font-size': 14, fill: '#5b6676' });
-    label.textContent = series[i].day;
-    root.append(label);
-  });
-  root.append(svg('polyline', { points: series.map((d, i) => `${x(i)},${y(d[key])}`).join(' '), fill: 'none', stroke: color, 'stroke-width': 3, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
-  const dots = series.map((d, i) => {
-    const c = svg('circle', { cx: x(i), cy: y(d[key]), r: 4, fill: '#fff', stroke: color, 'stroke-width': 2.5 });
-    root.append(c); return c;
-  });
-  const show = (clientX) => {
-    const rect = root.getBoundingClientRect();
-    const px = ((clientX - rect.left) / rect.width) * W;
-    const i = Math.max(0, Math.min(series.length - 1, Math.round(((px - L) / (W - L - R)) * (series.length - 1))));
-    dots.forEach((c, k) => { c.setAttribute('r', k === i ? 7 : 4); c.setAttribute('fill', k === i ? color : '#fff'); });
-    tip.textContent = `${series[i].day} — ${series[i][key]}`;
-  };
-  root.addEventListener('pointerdown', (e) => show(e.clientX));
-  root.addEventListener('pointermove', (e) => { if (e.pressure > 0 || e.pointerType === 'mouse') show(e.clientX); });
-  return root;
-}
-
-export default async function admin({ navigate }) {
-  const body = h('div');
-  const stamp = h('p', { class: 'hint' });
-  let data = null;
-  let period = 'today';
-
-  function trend(cur, prev) {
-    if (!cur && !prev) return h('span', { class: 'sub' }, 'Aucune activité sur la période précédente');
-    const d = cur - prev;
-    return h('span', { class: d >= 0 ? 'trend-up' : 'trend-down' }, `${d >= 0 ? '+' : ''}${d} par rapport à la période précédente (${prev})`);
+  async function loadCharts() {
+    const to = new Date(); let from = new Date(); let bucket = 'day';
+    if (range.preset === 'custom') { from = new Date(`${range.from}T00:00:00Z`); const t = new Date(`${range.to}T00:00:00Z`); to.setTime(t.getTime()); bucket = range.bucket; } else if (range.preset === 'week') { from.setDate(from.getDate() - 7 * 12); bucket = 'week'; } else if (range.preset === 'month') { from.setMonth(from.getMonth() - 12); bucket = 'month'; } else from.setDate(from.getDate() - Number(range.preset));
+    try {
+      const rows = await api.adminSeries(iso(from), iso(to), bucket);
+      chartsBox.replaceChildren(...CHARTS.map(([key, label, color]) => {
+        const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, `Total : ${rows.reduce((s, r) => s + Number(r[key] || 0), 0)} · touchez une barre pour le détail`);
+        return h('div', { class: 'chart-wrap', dataset: { chart: key } }, h('h3', null, label), tip, barChart(rows, key, color, tip));
+      }));
+    } catch (e) { chartsBox.replaceChildren(errorBox(e)); }
   }
 
-  function paint() {
-    const s = data.series;
-    const days = PERIODS.find((p) => p.id === period).days;
-    const cur = s.slice(-days);
-    const prev = s.slice(-2 * days, -days);
-
-    const select = h('select', { class: 'select', 'aria-label': 'Période' }, ...PERIODS.map((p) => h('option', { value: p.id, selected: p.id === period }, p.label)));
-    select.addEventListener('change', () => { period = select.value; paint(); });
-
-    const cards = METRICS.map((m) => h('section', { class: 'stat' },
-      h('div', { class: 'ic' }, icon(m.icon, { size: 30 })),
-      h('h3', null, m.label),
-      h('div', { class: 'n' }, String(sum(cur, m.key))),
-      h('div', { class: 'sub' }, `${PERIODS.find((p) => p.id === period).label} · UTC+0`),
-      h('div', { style: { margin: '8px 0' } }, trend(sum(cur, m.key), sum(prev, m.key))),
-      h('div', { class: 'total' }, 'Depuis le début du suivi : ', h('strong', null, String(data.totals[m.key])))));
-    cards.push(h('section', { class: 'stat' },
-      h('div', { class: 'ic' }, icon('user', { size: 30 })),
-      h('h3', null, 'Utilisateurs inscrits'),
-      h('div', { class: 'n' }, String(data.users_total))));
-
-    const charts = METRICS.map((m) => {
-      const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, 'Touchez le graphique pour voir une valeur');
-      return h('div', { class: 'chart-wrap' }, h('h3', null, m.label), tip, lineChart(s.slice(-30), m.key, m.color, tip));
-    });
-
-    body.replaceChildren(
-      h('h2', { class: 'section-title' }, 'Vue d’ensemble'), select, h('div', { style: { height: '14px' } }), ...cards,
-      h('hr', { class: 'divider' }),
-      h('h2', { class: 'section-title' }, 'Progression de Factura'),
-      h('p', { class: 'hint', style: { marginBottom: '14px' } }, `Collecte depuis le ${data.first_event_at ? formatDateTime(new Date(data.first_event_at)) : '—'}. Échelles indépendantes, valeurs réelles.`),
-      ...charts,
-      h('div', { class: 'notes' },
-        h('p', null, 'Visite : ouverture ou reprise visible après 30 minutes d’inactivité. Les changements de page ne créent pas de visite.'),
-        h('p', null, 'Installations : uniquement l’événement d’installation communiqué par le navigateur. Certaines installations, notamment sur iPhone, ne sont pas détectables.'),
-        h('p', null, 'Factures : créations comptées par le serveur, une seule fois par facture. Modifications exclues.')));
+  function buildFilters() {
+    const sel = h('select', { class: 'select', id: 'range-preset', 'aria-label': 'Période' },
+      ...[['7', '7 derniers jours (par jour)'], ['30', '30 derniers jours (par jour)'], ['90', '90 derniers jours (par jour)'], ['week', '12 dernières semaines'], ['month', '12 derniers mois'], ['custom', 'Période personnalisée']]
+        .map(([v, l]) => h('option', { value: v, selected: v === range.preset }, l)));
+    const from = h('input', { type: 'date', class: 'input', id: 'range-from', 'aria-label': 'Du' });
+    const to = h('input', { type: 'date', class: 'input', id: 'range-to', 'aria-label': 'Au' });
+    const bucket = h('select', { class: 'select', id: 'range-bucket', 'aria-label': 'Regroupement' }, ...[['day', 'Par jour'], ['week', 'Par semaine'], ['month', 'Par mois']].map(([v, l]) => h('option', { value: v }, l)));
+    const custom = h('div', { class: 'row-gap', hidden: true }, from, to, bucket, h('button', { class: 'btn small', type: 'button', id: 'range-apply', onClick: () => { if (from.value && to.value && from.value <= to.value) { range = { preset: 'custom', from: from.value, to: to.value, bucket: bucket.value }; loadCharts(); } } }, 'Appliquer'));
+    sel.addEventListener('change', () => { custom.hidden = sel.value !== 'custom'; if (sel.value !== 'custom') { range = { preset: sel.value }; loadCharts(); } });
+    filters.replaceChildren(sel, custom);
   }
 
   async function load() {
-    refreshBtn.disabled = true;
     try {
-      data = await adminStats(60);
-      stamp.textContent = `Dernière actualisation : ${formatDateTime(new Date())}`;
-      paint();
-    } catch (e) {
-      body.replaceChildren(h('div', { class: 'banner error' }, e.status === 403 || e.code === 'forbidden' || e.status === 400 ? 'Accès réservé à l’administrateur.' : messageFor(e)));
-    }
-    refreshBtn.disabled = false;
+      const [o, hl] = await Promise.all([api.adminOverview(), api.adminHealth()]);
+      const u = o.users; const i = o.invoices; const c = o.conversations;
+      buildFilters();
+      body.replaceChildren(
+        h('p', { class: 'hint' }, `Données réelles du serveur, actualisées le ${formatDateTime(new Date(o.generated_at))}. Suivi d’usage actif depuis le ${o.tracking_since ? formatDateTime(new Date(o.tracking_since)) : '—'}.`),
+        group('Utilisateurs', stat('Inscrits', u.total, 'st-users-total'), stat('Aujourd’hui', u.today), stat('Cette semaine', u.week), stat('Ce mois', u.month), stat('Actifs aujourd’hui (DAU)', u.dau), stat('Actifs 30 jours (MAU)', u.mau), stat('Comptes suspendus', u.suspended)),
+        group('Factures', stat('Total', i.total, 'st-inv-total'), stat('Aujourd’hui', i.today), stat('Cette semaine', i.week), stat('Ce mois', i.month), stat('Dictées à la voix', i.by_voice), stat('Partagées', i.shared), stat('Téléchargées', i.downloaded)),
+        group('Conversations et voix', stat('Conversations', c.total), stat('Actives aujourd’hui', c.active_today), stat('Messages aujourd’hui', c.messages_today), stat('Messages vocaux', c.voice_messages), stat('Dictées de facture', c.voice_dictations), stat('Confirmations vocales', c.voice_confirmations)),
+        h('section', { class: 'admin-group', id: 'admin-tech' }, h('h2', { class: 'section-title' }, 'Technique'),
+          h('div', { class: 'stat-grid' }, stat('Base de données', fmtBytes(hl.db_bytes)), stat('Stockage de fichiers', `${fmtBytes(hl.storage_bytes)} (${hl.storage_objects})`), stat('Connexions actives', hl.connections), stat('Erreurs client 24 h', hl.errors_24h), stat('Erreurs client 7 j', hl.errors_7d)),
+          h('p', { class: 'hint' }, 'Service : base de données et API répondent (cette page vient d’en lire les données). Sentry n’est pas intégré à l’application : seules les erreurs que l’application signale elle-même sont comptées ici. Aucune mesure de performance détaillée n’est collectée.'),
+          (hl.recent_errors || []).length ? h('details', null, h('summary', null, 'Dernières erreurs signalées'), h('ul', null, ...hl.recent_errors.slice(0, 10).map((x) => h('li', null, `${formatDateTime(new Date(x.at))} — ${x.message} (${x.source || '?'})`)))) : null),
+        h('section', { class: 'admin-group' }, h('h2', { class: 'section-title' }, 'Évolution'), filters, chartsBox));
+      loadCharts();
+    } catch (e) { body.replaceChildren(errorBox(e)); }
   }
-
-  const refreshBtn = h('button', { class: 'btn outline small', type: 'button', onClick: load }, icon('refresh', { size: 20 }), 'Actualiser');
   load();
-
-  return { el: h('main', { class: 'screen admin' }, topbar('Administration', { onBack: () => navigate('/profile') }), stamp, refreshBtn, h('hr', { class: 'divider' }), body) };
+  return { el };
 }
