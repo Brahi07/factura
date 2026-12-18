@@ -12,6 +12,8 @@ import { validateDraft } from '../core/invoice-math.js';
 import { DictationSession, recognitionSupported, listenOnce } from '../voice/recognizer.js';
 import { say, stopSpeaking, speechSupported, unlockAudio } from '../voice/speak.js';
 import { speedButton } from '../ui/speed-control.js';
+import { spinner } from '../ui/spinner.js';
+import { dangerIcon } from '../ui/danger.js';
 import { VoiceAssistant } from '../voice/assistant.js';
 import { draftFromParse, draftTotals, isComplete } from '../voice/draft-ops.js';
 import { interpretCommand } from '../voice/commands.js';
@@ -33,6 +35,7 @@ const ERR = {
   network: 'La dictée vocale nécessite une connexion Internet. Vous pouvez saisir la facture au clavier.',
   unsupported: 'La dictée vocale n’est pas disponible sur ce navigateur. Utilisez la saisie au clavier.',
   start_failed: 'Impossible de démarrer le micro.',
+  incomplete: 'La reconnaissance vocale n’a pas pu terminer. Appuyez sur Reprendre et répétez la fin de votre phrase.',
 };
 
 const emptyItem = () => ({ name: '', qty: 1, unit: null, unit_price: null, heard: '', suggested_prices: [], editing: true });
@@ -83,7 +86,8 @@ export default async function newInvoice({ params, navigate, back }) {
     const transcript = h('div', { class: 'transcript', 'aria-live': 'polite' }, h('span', { class: 'interim' }, 'Je vous écoute…'));
     const live = h('div', { class: 'mic-big live', role: 'status' }, h('span', null, '● En cours'));
     const pauseBtn = h('button', { class: 'btn outline', type: 'button' }, icon('pause', { size: 22 }), 'Pause');
-    const doneBtn = h('button', { class: 'btn', type: 'button' }, icon('check', { size: 20 }), 'Créer la facture');
+    // Désactivé tant que la reconnaissance vocale n'a pas RÉELLEMENT terminé (événement de fin + résultats définitifs reçus).
+    const doneBtn = h('button', { class: 'btn', type: 'button', id: 'create-voice', disabled: true }, icon('check', { size: 20 }), 'Créer la facture');
     const err = h('p', { class: 'error-text', role: 'alert' });
     const cancel = h('button', { class: 'alt', type: 'button' }, 'Annuler');
 
@@ -93,15 +97,17 @@ export default async function newInvoice({ params, navigate, back }) {
         transcript.replaceChildren(fin ? fin : '', interim ? h('span', { class: 'interim' }, ` ${interim}`) : '', !fin && !interim ? h('span', { class: 'interim' }, 'Je vous écoute…') : '');
       },
       onState: (s) => {
-        live.classList.toggle('paused', s === 'paused');
-        live.replaceChildren(h('span', null, s === 'paused' ? '❚❚ En pause' : '● En cours'));
-        pauseBtn.replaceChildren(icon(s === 'paused' ? 'play' : 'pause', { size: 22 }), s === 'paused' ? 'Reprendre' : 'Pause');
+        live.classList.toggle('paused', s !== 'listening');
+        live.replaceChildren(s === 'finalizing' ? spinner({ size: 18 }) : h('span', null, s === 'paused' ? '❚❚ Terminé' : s === 'error' ? '⚠ Interrompu' : '● En cours'));
+        pauseBtn.replaceChildren(icon(s === 'listening' ? 'pause' : 'play', { size: 22 }), s === 'listening' ? 'Pause' : 'Reprendre');
+        pauseBtn.disabled = s === 'finalizing';
+        doneBtn.disabled = !session.ready; // jamais activé avec un résultat incomplet
       },
       onError: (code) => { err.textContent = ERR[code] || 'Erreur de reconnaissance vocale.'; if (code === 'not-allowed' || code === 'unsupported' || code === 'audio-capture') { session.cancel(); setTimeout(renderDictate, 100); toast(ERR[code], { type: 'error', duration: 6000 }); } },
     });
 
-    pauseBtn.addEventListener('click', () => (session.state === 'paused' ? session.resume() : session.pause()));
-    doneBtn.addEventListener('click', () => { const text = session.finish(); analyze(text); });
+    pauseBtn.addEventListener('click', () => { if (session.state === 'listening') session.pause(); else if (session.state === 'paused' || session.state === 'error') { err.textContent = ''; session.resume(); } });
+    doneBtn.addEventListener('click', () => { if (!session.ready) return; analyze(session.result()); });
     cancel.addEventListener('click', () => { session.cancel(); renderDictate(); });
 
     root.replaceChildren(
@@ -253,6 +259,14 @@ export default async function newInvoice({ params, navigate, back }) {
       else toast('Je n’ai rien entendu.', { type: 'error' });
     }
 
+    // Retirer un produit : petite corbeille ; l'action est réversible (« Annuler » pendant 6 s), jamais définitive d'un seul appui.
+    function removeItem(i) {
+      stopAssistant();
+      const [gone] = draft.items.splice(i, 1);
+      renderItems(); updateTotals();
+      toast('Produit retiré', { duration: 6000, action: { label: 'Annuler', onClick: () => { draft.items.splice(Math.min(i, draft.items.length), 0, gone); renderItems(); updateTotals(); } } });
+    }
+
     function renderItems() {
       list.replaceChildren(...draft.items.map((it, i) => {
         const missing = { name: !String(it.name || '').trim(), qty: !(Number(it.qty) > 0), price: it.unit_price == null || !Number.isFinite(Number(it.unit_price)) };
@@ -274,7 +288,7 @@ export default async function newInvoice({ params, navigate, back }) {
           card.append(name, h('div', { class: 'row2' }, qty, unit, price),
             h('div', { class: 'card-actions' },
               h('button', { class: 'btn outline small', type: 'button', 'data-act': 'done', onClick: () => { it.editing = false; renderItems(); updateTotals(); } }, icon('check', { size: 18 }), 'OK'),
-              h('button', { class: 'btn small danger-outline', type: 'button', 'data-act': 'remove', onClick: () => { stopAssistant(); draft.items.splice(i, 1); renderItems(); updateTotals(); } }, icon('trash', { size: 18 }), 'Supprimer')));
+              dangerIcon({ name: 'trash', label: 'Retirer ce produit', dataAct: 'remove', onClick: () => removeItem(i) })));
         } else {
           card.append(
             h('div', { class: 'card-head' }, h('strong', { class: 'card-name' }, missing.name ? need('Produit à préciser') : it.name),
@@ -288,7 +302,7 @@ export default async function newInvoice({ params, navigate, back }) {
             h('div', { class: 'card-actions' },
               h('button', { class: 'btn outline small', type: 'button', 'data-act': 'edit', onClick: () => { stopAssistant(); it.editing = true; renderItems(); list.querySelector(`[data-card="${i}"] input`)?.focus(); } }, icon('pencil', { size: 18 }), 'Modifier'),
               recognitionSupported() ? h('button', { class: 'btn outline small', type: 'button', 'data-act': 'voice', onClick: () => correctByVoice(i) }, icon('mic', { size: 18 }), 'Corriger') : null,
-              h('button', { class: 'btn small danger-outline', type: 'button', 'data-act': 'remove', onClick: () => { stopAssistant(); draft.items.splice(i, 1); renderItems(); updateTotals(); } }, icon('trash', { size: 18 }), 'Supprimer')));
+              dangerIcon({ name: 'trash', label: 'Retirer ce produit', dataAct: 'remove', onClick: () => removeItem(i) })));
         }
         return card;
       }));

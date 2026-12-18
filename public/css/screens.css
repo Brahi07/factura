@@ -338,3 +338,27 @@
 .net-indicator[hidden] { display: none; }
 .player .status { display: flex; justify-content: center; align-items: center; gap: 8px; }
 .voice-msg .spin { border-color: currentColor; border-top-color: transparent; opacity: 0.85; }
+
+/* Barre circulaire de progression audio */
+.ringwrap { display: flex; justify-content: center; margin-bottom: 8px; }
+.ring { width: 44px; height: 44px; transform: rotate(-90deg); }
+.ring .track { stroke: var(--blue-line, #cfe0f7); }
+.ring .arc { stroke: var(--blue, #0562d2); transition: stroke-dashoffset 0.35s linear; }
+.ring.loading { animation: spin 1s linear infinite; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Actions sensibles : petites, discrètes, éloignées des boutons principaux */
+.danger-mini { width: 34px; height: 34px; padding: 0; border: 0; border-radius: 10px; display: inline-grid; place-items: center; background: transparent; color: var(--muted, #5b6b82); opacity: 0.85; flex: none; }
+.danger-mini.red { color: var(--danger); }
+.danger-mini:active { background: var(--danger-tint); }
+.card-actions .danger-mini, .topbar .danger-mini { margin-left: auto; }
+.danger-yes-row { display: flex; justify-content: center; margin-top: 18px; }
+.danger-yes { min-height: 36px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--danger); background: #fff; color: var(--danger); font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.dz-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dz-row .hint { margin: 0; }
+.hold-box { text-align: center; }
+.hold-btn { position: relative; width: 120px; height: 120px; border-radius: 50%; border: 0; background: var(--danger); color: #fff; display: grid; place-items: center; margin: 12px auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+.hold-btn .ring { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hold-btn .ring .track { stroke: rgba(255, 255, 255, 0.35); }
+.hold-btn .ring .arc { stroke: #fff; transition: none; }
+.hold-ic { position: relative; display: grid; place-items: center; }

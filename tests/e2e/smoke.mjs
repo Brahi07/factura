@@ -191,6 +191,8 @@ try {
   await page.waitForSelector('.mic-big.live');
   await page.waitForFunction(() => document.querySelector('.transcript')?.textContent.includes('sacs de ciment'));
   await shot('05-listening');
+  await page.click('.actions .btn:has-text("Pause")'); // on arrête de parler...
+  await page.waitForSelector('.actions #create-voice:not([disabled])'); // ...et le bouton ne s'active qu'à la VRAIE fin de reconnaissance
   await page.click('.actions .btn:has-text("Créer la facture")');
   await page.waitForSelector('#client');
   ok(await page.inputValue('#client') === 'Ibrahim', 'client reconnu : Ibrahim');
@@ -218,11 +220,13 @@ try {
   await page.click('.player .pbtn.main');
   await page.waitForSelector('text=Lecture terminée', { timeout: 8000 });
   const spoken = await page.evaluate(() => window.__spoken);
-  ok(spoken[0] === 'Bonjour. Voici votre facture.', 'première phrase correcte');
+  const uniq = [...new Set(spoken)]; // la reprise après pause relit la phrase interrompue (jamais celles déjà terminées)
+  ok(/^Client : /.test(uniq[0]) && uniq.length === 2, 'lecture simple : le client, puis le produit (rien d’autre)');
+  ok(!spoken.some((x) => /Bonjour|Facture numéro|Établie|Cette facture contient|montant total/.test(x)), 'ni numéro, ni date, ni introduction, ni conclusion');
   ok(spoken.some((s) => s.includes('sacs de ciment') && s.includes('cinq mille cinq cents francs') && s.includes('cent dix mille francs')), 'produit, prix unitaire et montant lus en lettres');
-  ok(spoken.at(-1) === 'Le montant total à payer est de cent dix mille francs CFA.', 'total annoncé en dernier');
+  ok(/l’unité, total cent dix mille francs\.$/.test(spoken.at(-1)), 'le produit se termine par son total');
   await page.click('.player .pbtn.main'); // Recommencer
-  await page.waitForFunction(() => window.__spoken.length > 8);
+  await page.waitForFunction(() => window.__spoken.length >= 5);
   await page.click('.player .pbtn:has-text("Arrêter")');
   await page.waitForSelector('.listen-btn');
   ok(true, 'arrêt de la lecture : retour au bouton initial');
@@ -295,8 +299,8 @@ try {
   ok(backend.state.messages.at(-1).invoice_snapshot.total > 0, 'instantané de facture construit par le serveur');
   await page.evaluate(() => { window.__spoken.length = 0; });
   await page.click('.bubble.inv .listen-btn');
-  await page.waitForFunction(() => window.__spoken.length >= 3);
-  ok(await page.evaluate(() => window.__spoken[0]) === 'Bonjour. Voici votre facture.', 'lecture côté expéditeur (perspective « own »)');
+  await page.waitForFunction(() => window.__spoken.length >= 2);
+  ok(await page.evaluate(() => /^Client : /.test(window.__spoken[0])), 'lecture dans la conversation : commence directement par le client');
   void bobId; void conv;
 
   step('9. Verrouillage par code PIN');
@@ -352,7 +356,7 @@ try {
 
   step('12. Déconnexion : effacement des données locales');
   await page.goto(`${BASE}/#/profile`);
-  await page.click('text=Se déconnecter >> nth=0');
+  await page.click('[aria-label="Se déconnecter"] >> nth=0');
   await page.click('.sheet .btn:has-text("Se déconnecter")');
   await page.waitForSelector('#email');
   const leftovers = await page.evaluate(() => ({ session: localStorage.getItem('factura.session.v1'), pin: localStorage.getItem('factura.pin.v1') }));
@@ -400,7 +404,7 @@ try {
 
   step('5. Déconnexion volontaire, puis 6. nouvelle connexion');
   await page2.goto(`${BASE}/#/profile`);
-  await page2.click('text=Se déconnecter >> nth=0');
+  await page2.click('[aria-label="Se déconnecter"] >> nth=0');
   await page2.click('.sheet .btn:has-text("Se déconnecter")');
   await page2.waitForSelector('#email');
   ok(await page2.evaluate(() => !localStorage.getItem('factura.session.v1')), 'session effacée');
@@ -414,7 +418,7 @@ try {
 
   step('7. Réinitialisation du mot de passe');
   await page2.goto(`${BASE}/#/profile`);
-  await page2.click('text=Se déconnecter >> nth=0');
+  await page2.click('[aria-label="Se déconnecter"] >> nth=0');
   await page2.click('.sheet .btn:has-text("Se déconnecter")');
   await page2.waitForSelector('#email');
   await page2.click('text=Mot de passe oublié ?');
@@ -444,7 +448,7 @@ try {
   await page2.waitForSelector('.greet');
   ok(backend.state.passwordUpdates.includes('ibrahim@example.com'), 'nouveau mot de passe enregistré (updateUser)');
   await page2.goto(`${BASE}/#/profile`);
-  await page2.click('text=Se déconnecter >> nth=0');
+  await page2.click('[aria-label="Se déconnecter"] >> nth=0');
   await page2.click('.sheet .btn:has-text("Se déconnecter")');
   await page2.waitForSelector('#email');
   await page2.fill('#email', 'ibrahim@example.com'); await page2.fill('#password', 'MotDePasse42');

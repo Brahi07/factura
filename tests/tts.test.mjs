@@ -59,7 +59,7 @@ globalThis.caches = (() => { const stores = new Map(); return {
 globalThis.Request = class { constructor(u) { this.url = u; } };
 const wav = () => new Blob([new Uint8Array(500)], { type: 'audio/wav' });
 const piper = await import('../public/js/voice/piper.js');
-piper.settings.url = 'https://piper.test'; // le service est désactivé dans config.js (en pause) : on l'active pour tester le client
+piper.settings.url = 'https://piper.test'; piper.settings.stallMs = 80; piper.settings.retryMs = 10; // le service est désactivé dans config.js (en pause) : on l'active pour tester le client
 
 test('Piper : même texte = un seul appel réseau (cache)', async () => {
   piper.resetForTests(); let calls = 0;

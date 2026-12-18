@@ -1,4 +1,5 @@
 // Détail d'une facture : aperçu, écoute, modification, partage (Factura, image, texte).
+import { dangerIcon, confirmDanger } from '../ui/danger.js';
 import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { store } from '../core/store.js';
@@ -109,7 +110,7 @@ export default async function invoiceScreen({ params, query, navigate, back }) {
   }
 
   async function discardPending() {
-    if (await confirmSheet({ title: 'Supprimer cette facture ?', text: 'Elle n’a pas encore été envoyée au serveur : elle sera définitivement perdue.', confirmLabel: 'Supprimer', danger: true })) {
+    if (await confirmDanger({ title: 'Supprimer cette facture ?', text: 'Elle n’a pas encore été envoyée au serveur : elle sera définitivement perdue.', voice: 'Vous allez supprimer cette facture. Elle sera perdue.', yesLabel: 'Supprimer' })) {
       await removeFromOutbox(params.id);
       navigate('/history', { replace: true });
     }
@@ -136,7 +137,7 @@ export default async function invoiceScreen({ params, query, navigate, back }) {
         : 'Enregistrée sur votre téléphone, en attente d’envoi. Le numéro officiel sera attribué à l’envoi.',
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn small outline', type: 'button', onClick: async () => { await flushOutbox(); navigate('/history'); } }, 'Réessayer'),
-        h('button', { class: 'btn small danger-outline', type: 'button', onClick: discardPending }, 'Supprimer')))) : null,
+        dangerIcon({ name: 'trash', label: 'Supprimer cette facture', dataAct: 'discard', onClick: discardPending })))) : null,
     invoiceCard(view, { pending: !!pendingItem }),
     actions);
 

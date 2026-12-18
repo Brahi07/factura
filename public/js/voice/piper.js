@@ -16,10 +16,15 @@ export const settings = {
   url: String(config.TTS_URL || '').replace(/\/+$/, ''),
   voice: config.TTS_VOICE || 'fr_FR-siwis-medium',
   waitMs: Number(config.TTS_WAIT_MS) || 6000,
+  // Attente maximale d'un segment avant de basculer sur la voix de l'appareil (connexion très mauvaise) :
+  // en dessous, on ATTEND (cercle visible) puis on reprend exactement au même endroit.
+  stallMs: Number(config.TTS_STALL_MS) || 45000,
+  retryMs: Number(config.TTS_RETRY_MS) || 1500, // pause entre deux tentatives pendant une coupure réseau
   // Contrat de POST /synthesize non vérifié (dépôt ECHO PIPER inaccessible) : une seule fonction à adapter.
   buildBody: (text, voice) => ({ text, voice }),
 };
 
+let owner = ''; // propriétaire du cache audio : jamais de mélange entre comptes
 const state = { failures: 0, openUntil: 0, stamps: [], mem: new Map(), inflight: new Map(), lastWarm: 0 };
 
 export const isConfigured = () => !!settings.url;
@@ -41,7 +46,7 @@ function underRateLimit() {
 }
 
 async function keyFor(text) {
-  const raw = `${settings.voice}|${text}`;
+  const raw = `${owner}|${settings.voice}|${text}`;
   try {
     const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
     return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
@@ -61,6 +66,12 @@ async function cachePut(k, blob) {
     const keys = await c.keys();
     for (let i = 0; i < keys.length - MAX_CACHED; i += 1) await c.delete(keys[i]);
   } catch { /* cache indisponible : sans conséquence */ }
+}
+/** Rattache le cache audio à un utilisateur ; si le compte change, l'ancien cache est effacé. */
+export function setCacheOwner(id) {
+  const next = String(id || '');
+  if (owner && next !== owner) clearAudioCache();
+  owner = next;
 }
 /** À appeler à la déconnexion : l'audio peut contenir des informations de facture. */
 export async function clearAudioCache() {
@@ -84,6 +95,18 @@ async function fetchWav(text) {
   } finally { clearTimeout(timer); }
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Coupure de connexion : on réessaie (la barre circulaire reste visible) jusqu'à `stallMs`, puis on abandonne. Erreurs 4xx : pas de réessai. */
+async function fetchWithRetry(text) {
+  const deadline = Date.now() + settings.stallMs;
+  for (;;) {
+    try { return await fetchWav(text); } catch (e) {
+      if (/^tts_http_4/.test(e?.message || '') || Date.now() + settings.retryMs >= deadline) throw e;
+      await sleep(settings.retryMs);
+    }
+  }
+}
+
 function ensure(text) {
   const t = String(text || '').slice(0, MAX_TEXT);
   const p = (async () => {
@@ -92,7 +115,7 @@ function ensure(text) {
     const cached = await cacheGet(k);
     if (cached) { remember(k, cached); return cached; }
     if (!underRateLimit()) throw new Error('tts_rate_limited');
-    const blob = await fetchWav(t);
+    const blob = await fetchWithRetry(t);
     remember(k, blob);
     cachePut(k, blob);
     recordSuccess();
@@ -122,7 +145,12 @@ export function get(text, { waitMs = settings.waitMs } = {}) {
   });
 }
 /** Prépare la phrase suivante pendant que la courante est lue. */
-export function prefetch(text) { if (isAvailable() && text) get(text, { waitMs: 0 }); }
+export function prefetch(texts) { if (!isAvailable()) return; [].concat(texts || []).forEach((t) => { if (t) get(t, { waitMs: 0 }); }); }
+/** Précharge les premiers segments avant de commencer à parler (résolu quand ils sont prêts ou après `waitMs`). */
+export function ready(texts, { waitMs = settings.stallMs } = {}) {
+  if (!isAvailable()) return Promise.resolve();
+  return Promise.all([].concat(texts || []).filter(Boolean).map((t) => get(t, { waitMs }))).then(() => {});
+}
 
 /** Réveille le service (Render gratuit s'endort) — au plus une fois toutes les 10 minutes. */
 export function warmUp() {

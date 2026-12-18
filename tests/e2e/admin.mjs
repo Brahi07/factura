@@ -88,8 +88,8 @@ async function login(email) {
 }
 async function logout() {
   await page.goto(`${BASE}/#/profile`);
-  await page.waitForSelector('text=Se déconnecter');
-  await page.click('button:has-text("Se déconnecter") >> nth=0');
+  await page.waitForSelector('[aria-label="Se déconnecter"]');
+  await page.click('[aria-label="Se déconnecter"] >> nth=0');
   await page.click('.sheet button:has-text("Se déconnecter")');
   await page.waitForSelector('#email');
 }
@@ -102,6 +102,8 @@ async function dictate(sentence, answers = []) {
   await page.waitForSelector('.mic-big');
   await page.click('.mic-big');
   await page.waitForFunction((w) => document.querySelector('.transcript')?.textContent.includes(w), sentence.split(' ')[0]);
+  await page.click('.actions .btn:has-text("Pause")'); // on arrête de parler...
+  await page.waitForSelector('.actions #create-voice:not([disabled])'); // ...et le bouton ne s'active qu'à la VRAIE fin de reconnaissance
   await page.click('.actions .btn:has-text("Créer la facture")');
   await page.waitForSelector('#client, .inv-card');
   await page.waitForFunction(() => window.__spoken.length > 0);
@@ -185,7 +187,7 @@ try {
   await page.waitForSelector('#admin-denied');
   ok(true, 'la personnalisation est refusée aussi');
   await page.goto(`${BASE}/#/profile`);
-  await page.waitForSelector('text=Se déconnecter');
+  await page.waitForSelector('[aria-label="Se déconnecter"]');
   ok(await page.locator('a[href="#/admin"]').count() === 0, 'aucun lien vers l’administration dans le profil d’Alice');
   await logout();
 

@@ -7,6 +7,7 @@ import { formatChatTime, isEmail, normalizePhone } from '../core/format.js';
 import { avatar, confirmSheet, topbar } from '../ui/components.js';
 import { findUser, myConversations, openConversation } from '../services/api.js';
 import { signOut } from '../services/auth.js';
+import { dangerIcon, confirmLogout } from '../ui/danger.js';
 import * as kv from '../services/kv.js';
 import config from '../../config.js';
 
@@ -75,9 +76,7 @@ export default async function messages({ navigate }) {
       onBack: () => navigate('/home'),
       actions: [
         h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Réglages', onClick: () => navigate('/profile') }, icon('settings', { size: 26 })),
-        h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Se déconnecter', onClick: async () => {
-          if (await confirmSheet({ title: 'Se déconnecter ?', text: 'Vous devrez vous reconnecter avec votre email et votre mot de passe.', confirmLabel: 'Se déconnecter' })) await signOut();
-        } }, icon('log-out', { size: 26 })),
+        dangerIcon({ name: 'log-out', label: 'Se déconnecter', size: 20, dataAct: 'logout', onClick: async () => { if (await confirmLogout()) await signOut(); } }),
       ],
     }),
     h('div', { class: 'find' },

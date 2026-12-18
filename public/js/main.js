@@ -14,7 +14,7 @@ import { loadProducts, resetProducts } from './services/products.js';
 import { tabbar } from './ui/components.js';
 import { startTheme, getPreview, setPreview } from './services/theme.js';
 import { messageFor } from './core/errors.js';
-import { clearAudioCache } from './voice/piper.js';
+import { clearAudioCache, setCacheOwner } from './voice/piper.js';
 import { mountNetIndicator } from './ui/spinner.js';
 
 const view = $('#view');
@@ -100,6 +100,7 @@ async function pollUnread() {
 }
 
 async function afterLogin() {
+  setCacheOwner(store.get('session')?.user?.id); // le cache audio appartient à CE compte uniquement
   const s = currentSession();
   if (!s) return;
   lastUid = s.user.id;

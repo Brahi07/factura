@@ -1,4 +1,5 @@
 // « Mes produits » : ce que FACTURA a retenu pour vous (noms, unités, derniers prix). Visible et supprimable.
+import { dangerIcon, confirmDanger } from '../ui/danger.js';
 import { h } from '../core/dom.js';
 import { icon } from '../core/icons.js';
 import { toast } from '../core/toast.js';
@@ -22,10 +23,10 @@ export default async function productsScreen({ navigate }) {
       h('div', { class: 'card-head' }, h('strong', { class: 'card-name' }, p.name), h('span', { class: 'hint' }, `${p.uses || 1} fois`)),
       h('div', { class: 'card-sub' }, [p.unit ? `Unité : ${p.unit}` : null, p.prices?.length ? `Prix : ${p.prices.slice(0, 3).map(formatCfa).join(', ')}` : null].filter(Boolean).join(' · ') || 'Pas encore de prix'),
       p.aliases?.length ? h('div', { class: 'hint' }, `Aussi dit : ${p.aliases.slice(0, 4).join(', ')}`) : null,
-      p.id ? h('div', { class: 'card-actions' }, h('button', { class: 'btn small danger-outline', type: 'button', 'data-act': 'forget', onClick: async () => {
-        if (!await confirmSheet({ title: 'Oublier ce produit ?', text: 'Vos factures ne changent pas.', confirmLabel: 'Oublier', danger: true })) return;
+      p.id ? h('div', { class: 'card-actions' }, dangerIcon({ name: 'trash', label: 'Oublier ce produit', dataAct: 'forget', onClick: async () => {
+        if (!await confirmDanger({ title: 'Oublier ce produit ?', text: 'Vos factures ne changent pas.', voice: 'Oublier ce produit ? Vos factures ne changent pas.', yesLabel: 'Oublier' })) return;
         try { await forgetProduct(p.id); render(); } catch (e) { toast(messageFor(e), { type: 'error' }); }
-      } }, icon('trash', { size: 18 }), 'Oublier')) : null)));
+      } })) : null)));
   }
   render();
   loadProducts(currentUser().id).then(render).catch(() => {});

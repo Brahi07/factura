@@ -13,6 +13,7 @@ import config from '../../config.js';
 import { frenchVoices, getVoicePref, setVoicePref, say, unlockAudio, naturalVoiceConfigured } from '../voice/speak.js';
 import { speedSelect } from '../ui/speed-control.js';
 import { setSpeed } from '../voice/prefs.js';
+import { dangerIcon, confirmLogout, confirmDanger, confirmDeleteAccount } from '../ui/danger.js';
 
 async function resizeToSquareJpeg(file, size = 256) {
   const bmp = await createImageBitmap(file);
@@ -114,25 +115,14 @@ export default async function profileScreen({ navigate }) {
     } catch (e) { toast(messageFor(e), { type: 'error' }); }
   }
 
-  function deleteAccount() {
-    const conf = h('input', { class: 'input', placeholder: 'SUPPRIMER', autocomplete: 'off', autocapitalize: 'characters', 'aria-label': 'Tapez SUPPRIMER pour confirmer' });
-    const e = h('p', { class: 'error-text', role: 'alert' });
-    const go = h('button', { class: 'btn danger', type: 'button', disabled: true }, 'Supprimer définitivement mon compte');
-    conf.addEventListener('input', () => { go.disabled = conf.value.trim().toUpperCase() !== 'SUPPRIMER'; });
-    const sheet = openSheet(h('div', null,
-      h('h2', null, 'Supprimer mon compte'),
-      h('p', { class: 'hint' }, 'Vos factures, vos conversations et vos données seront effacées définitivement. Cette action est irréversible. Tapez SUPPRIMER pour confirmer.'),
-      conf, e, h('div', { style: { height: '12px' } }), go));
-    go.addEventListener('click', async () => {
-      go.disabled = true;
-      try {
-        if (profile.avatar_url) await deleteAvatarFile(profile.avatar_url);
-        await deleteMyAccount();
-        sheet.close();
-        await signOut();
-        toast('Votre compte a été supprimé.', { type: 'success' });
-      } catch (ex) { e.textContent = messageFor(ex); go.disabled = false; }
-    });
+  async function deleteAccount() {
+    if (!(await confirmDeleteAccount())) return; // 2 validations parlées : confirmation, puis maintien du doigt
+    try {
+      if (profile.avatar_url) await deleteAvatarFile(profile.avatar_url);
+      await deleteMyAccount();
+      await signOut();
+      toast('Votre compte a été supprimé.', { type: 'success' });
+    } catch (ex) { toast(messageFor(ex), { type: 'error' }); }
   }
 
   // Voix de lecture : une seule voix pour la confirmation, la lecture des factures et la conversation
@@ -154,7 +144,7 @@ export default async function profileScreen({ navigate }) {
   const installEv = store.get('installPrompt');
 
   const el = h('main', { class: 'screen' },
-    topbar('Profil', { onBack: () => navigate('/home') }),
+    topbar('Profil', { onBack: () => navigate('/home'), actions: [dangerIcon({ name: 'log-out', label: 'Se déconnecter', size: 20, dataAct: 'logout', onClick: async () => { if (await confirmLogout()) await signOut(); } })] }),
     h('div', { class: 'section-title' }, 'Facturation'),
     shop.el, shopPhone.el,
     h('div', { class: 'divider', style: { margin: '8px 0 22px' } }),
@@ -169,9 +159,6 @@ export default async function profileScreen({ navigate }) {
       h('div', null, h('h3', null, 'Mot de passe'), h('p', null, 'Définissez ou changez votre mot de passe de connexion.')),
       h('a', { class: 'btn small outline', href: '#/password', style: { textDecoration: 'none' } }, 'Modifier')),
     pinSlot,
-    h('div', { class: 'stack', style: { marginTop: '16px' } },
-      h('button', { class: 'btn outline', type: 'button', onClick: async () => { if (await confirmSheet({ title: 'Se déconnecter ?', text: 'Vous devrez vous reconnecter avec votre email et votre mot de passe.', confirmLabel: 'Se déconnecter' })) await signOut(); } }, icon('log-out', { size: 22 }), 'Se déconnecter'),
-      h('button', { class: 'btn danger-outline', type: 'button', onClick: async () => { if (await confirmSheet({ title: 'Déconnecter tous les appareils ?', text: 'Utile si vous avez perdu votre téléphone.', confirmLabel: 'Tout déconnecter', danger: true })) await signOut({ everywhere: true }); } }, icon('shield', { size: 22 }), 'Déconnecter tous mes appareils')),
     h('hr', { class: 'divider' }),
     h('div', { class: 'section-title' }, 'Voix et produits'),
     h('div', { class: 'field' }, h('label', { for: 'voice-select' }, 'Voix de lecture'), voiceSel),
@@ -188,8 +175,10 @@ export default async function profileScreen({ navigate }) {
       profile.is_admin ? h('a', { class: 'btn soft', href: '#/admin', style: { textDecoration: 'none' } }, icon('chart', { size: 22 }), 'Administration') : null),
     h('hr', { class: 'divider' }),
     h('div', { class: 'danger-zone' },
-      h('div', null, h('h3', null, 'Zone sensible'), h('p', { class: 'hint' }, 'Supprimer définitivement votre compte et toutes vos données.')),
-      h('button', { class: 'btn danger-outline', type: 'button', onClick: deleteAccount }, icon('trash', { size: 22 }), 'Supprimer mon compte')),
+      h('div', { class: 'dz-row' }, h('p', { class: 'hint' }, 'Quitter tous mes appareils'),
+        dangerIcon({ name: 'shield', label: 'Déconnecter tous les appareils', dataAct: 'logout-all', onClick: async () => { if (await confirmDanger({ title: 'Déconnecter tous les appareils ?', text: 'Utile si vous avez perdu votre téléphone.', voice: 'Tous vos appareils seront déconnectés.', yesLabel: 'Tout déconnecter', yesIcon: 'shield', noLabel: 'Non, rester connecté' })) await signOut({ everywhere: true }); } })),
+      h('div', { class: 'dz-row' }, h('p', { class: 'hint' }, 'Supprimer mon compte'),
+        dangerIcon({ name: 'user-x', label: 'Supprimer mon compte', tone: 'red', dataAct: 'delete-account', onClick: deleteAccount }))),
     h('p', { class: 'ver' }, 'Factura 1.0'));
 
   return { el };

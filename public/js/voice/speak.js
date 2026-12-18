@@ -73,14 +73,17 @@ export function unlockAudio() {
 }
 onVoicePrefChange(({ rate }) => { if (audioEl && !audioEl.paused) { audioEl.defaultPlaybackRate = rate; audioEl.playbackRate = rate; } });
 
-function playBlob(blob, onEnd, onFail) {
+function playBlob(blob, onEnd, onFail, { onProgress, onLoading } = {}) {
   const a = getAudio();
   let over = false;
-  const cleanup = () => { a.onended = null; a.onerror = null; };
+  const cleanup = () => { a.onended = null; a.onerror = null; a.ontimeupdate = null; a.onwaiting = null; a.onplaying = null; };
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = URL.createObjectURL(blob);
   a.onended = () => { if (over) return; over = true; cleanup(); onEnd(); };
   a.onerror = () => { if (over) return; over = true; cleanup(); onFail(); };
+  a.ontimeupdate = () => { if (a.duration > 0) onProgress?.(Math.min(1, a.currentTime / a.duration)); };
+  a.onwaiting = () => onLoading?.(true);   // le flux manque de données : le cercle reste visible
+  a.onplaying = () => onLoading?.(false);  // les données sont revenues : la lecture reprend toute seule
   a.src = objectUrl;
   const rate = getSpeed();
   a.defaultPlaybackRate = rate; a.playbackRate = rate;
@@ -88,12 +91,13 @@ function playBlob(blob, onEnd, onFail) {
   return () => { over = true; cleanup(); try { a.pause(); } catch { /* ignore */ } };
 }
 
-function speakDevice(text, locale, onEnd, onError) {
+function speakDevice(text, locale, onEnd, onError, onProgress) {
   if (!deviceSupported()) { onError('unsupported'); return () => {}; }
   const u = new SpeechSynthesisUtterance(text);
   const { voice } = pickDeviceVoice(locale);
   u.lang = locale; if (voice) u.voice = voice;
   u.rate = getSpeed(); u.pitch = 1;
+  u.onboundary = (e) => { if (text.length) onProgress?.(Math.min(1, e.charIndex / text.length)); };
   u.onend = () => onEnd();
   u.onerror = (e) => { if (e.error === 'canceled' || e.error === 'interrupted') return; onError(e.error || 'speech_error'); };
   synth.speak(u);
@@ -101,18 +105,18 @@ function speakDevice(text, locale, onEnd, onError) {
 }
 
 /** Lit UN segment. Renvoie une fonction d'annulation. Ne lève jamais d'exception. */
-function speakSegment(text, { locale, prefetch, onEnd, onError, onLoading }) {
+function speakSegment(text, { locale, prefetch, onEnd, onError, onLoading, onProgress }) {
   let done = false; let stop = null;
   const finish = (fn, arg) => { if (done) return; done = true; fn(arg); };
-  const useDevice = () => { if (!done) stop = speakDevice(text, locale, () => finish(onEnd), (e) => finish(onError, e)); };
+  const useDevice = () => { if (!done) stop = speakDevice(text, locale, () => finish(onEnd), (e) => finish(onError, e), onProgress); };
   if (!wantsPiper()) { useDevice(); } else {
     const slow = setTimeout(() => { if (!done) onLoading?.(true); }, 350); // connexion lente : le cercle tourne
-    piper.get(text).then((blob) => {
+    piper.get(text, { waitMs: piper.settings.stallMs }).then((blob) => {
       clearTimeout(slow); onLoading?.(false);
       if (done) return;
       if (!blob) { useDevice(); return; }
       piper.prefetch(prefetch);
-      stop = playBlob(blob, () => finish(onEnd), () => { if (!done) useDevice(); });
+      stop = playBlob(blob, () => finish(onEnd), () => { if (!done) useDevice(); }, { onProgress, onLoading });
     });
     piper.prefetch(prefetch);
   }
@@ -127,12 +131,12 @@ export class SpeechReader {
     this.locale = opts.locale || 'fr-FR';
     this.onChange = opts.onChange || (() => {});
     this.state = speechSupported() ? 'idle' : 'unsupported';
-    this.index = 0; this.token = 0; this.error = undefined; this.cancelCur = null; this.loading = false;
+    this.index = 0; this.token = 0; this.error = undefined; this.cancelCur = null; this.loading = false; this.fraction = 0;
   }
 
   _emit(state, error) {
     this.state = state; this.error = error;
-    this.onChange({ state, index: this.index, total: this.sentences.length, error, loading: this.loading && state === 'playing' });
+    this.onChange({ state, index: this.index, total: this.sentences.length, error, loading: this.loading && state === 'playing', fraction: this.fraction });
   }
 
   get noFrenchVoice() {
@@ -141,7 +145,7 @@ export class SpeechReader {
     return r.hasVoices && !r.hasMatch;
   }
 
-  _halt() { this.loading = false; this.token += 1; try { this.cancelCur?.(); } catch { /* ignore */ } this.cancelCur = null; if (synth) synth.cancel(); }
+  _halt() { this.loading = false; this.fraction = 0; this.token += 1; try { this.cancelCur?.(); } catch { /* ignore */ } this.cancelCur = null; if (synth) synth.cancel(); }
 
   play() {
     if (!speechSupported()) { this._emit('unsupported'); return; }
@@ -160,6 +164,12 @@ export class SpeechReader {
     const my = this.token;
     this.index = i;
     this._emit('playing');
+    if (wantsPiper()) {
+      // Pré-chargement : on prépare les 2 premiers segments AVANT de parler (cercle d'attente visible), puis la lecture démarre.
+      this.loading = true; this._emit('playing');
+      piper.ready(this.sentences.slice(i, i + 2)).then(() => { if (my !== this.token) return; this.loading = false; this._next(my); });
+      return;
+    }
     setTimeout(() => { if (my === this.token) this._next(my); }, 60); // Chrome Android ignore un speak() collé à un cancel()
   }
 
@@ -168,8 +178,9 @@ export class SpeechReader {
     if (this.index >= this.sentences.length) { this.index = 0; this._emit('ended'); return; }
     this.cancelCur = speakSegment(this.sentences[this.index], {
       locale: this.locale,
-      prefetch: this.sentences[this.index + 1],
-      onEnd: () => { if (my !== this.token) return; this.index += 1; this._emit('playing'); this._next(my); },
+      prefetch: this.sentences.slice(this.index + 1, this.index + 3), // fenêtre glissante : 2 segments d'avance, pas toute la facture
+      onEnd: () => { if (my !== this.token) return; this.index += 1; this.fraction = 0; this._emit('playing'); this._next(my); },
+      onProgress: (f) => { if (my !== this.token) return; this.fraction = f; this._emit(this.state); },
       onError: (e) => { if (my !== this.token) return; this._emit('error', e); },
       onLoading: (b) => { if (my !== this.token || this.loading === b) return; this.loading = b; this._emit(this.state); },
     });

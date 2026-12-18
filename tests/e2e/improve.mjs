@@ -88,8 +88,8 @@ async function login(email) {
 }
 async function logout() {
   await page.goto(`${BASE}/#/profile`);
-  await page.waitForSelector('text=Se déconnecter');
-  await page.click('button:has-text("Se déconnecter") >> nth=0');
+  await page.waitForSelector('[aria-label="Se déconnecter"]');
+  await page.click('[aria-label="Se déconnecter"] >> nth=0');
   await page.click('.sheet button:has-text("Se déconnecter")');
   await page.waitForSelector('#email');
 }
@@ -102,6 +102,8 @@ async function dictate(sentence, answers = []) {
   await page.waitForSelector('.mic-big');
   await page.click('.mic-big');
   await page.waitForFunction((w) => document.querySelector('.transcript')?.textContent.includes(w), sentence.split(' ')[0]);
+  await page.click('.actions .btn:has-text("Pause")'); // on arrête de parler...
+  await page.waitForSelector('.actions #create-voice:not([disabled])'); // ...et le bouton ne s'active qu'à la VRAIE fin de reconnaissance
   await page.click('.actions .btn:has-text("Créer la facture")');
   await page.waitForSelector('#client, .inv-card');
   await page.waitForFunction(() => window.__spoken.length > 0);
@@ -246,7 +248,7 @@ try {
   await page.click('.listen-btn');
   await page.waitForSelector('text=Lecture terminée', { timeout: 10000 });
   sp = await spoken();
-  ok(sp[0] === 'Bonjour. Voici votre facture.' && sp.some((x) => /sacs de ciment/.test(x)) && /quatre-vingt mille francs à payer/.test(sp.at(-1)) && sp.some((x) => /cent dix mille francs CFA/.test(x)) && sp.some((x) => /réduction/.test(x)) && sp.some((x) => /avance/.test(x)), 'facture de l’historique lue : produits et total en lettres');
+  ok(/^Client : /.test(sp[0]) && sp.some((x) => /sacs de ciment à .* l’unité, total .* francs\.$/.test(x)) && !sp.some((x) => /Bonjour|réduction|avance|Facture numéro|montant total/.test(x)), 'facture de l’historique lue : client puis chaque produit, rien d’autre');
   await page.goto(`${BASE}/#/profile`);
   await page.waitForSelector('#voice-select');
   await page.selectOption('#voice-select', { label: 'Appareil : Voix test' });
@@ -316,6 +318,86 @@ try {
     ok(await page.locator('.net-indicator .spin').count() === 1, 'le cercle est bien un indicateur qui tourne');
     await page.waitForSelector('.net-indicator', { state: 'hidden', timeout: 15000 }).then(() => ok(true, 'le cercle disparaît quand le chargement est terminé'), () => ok(false, 'le cercle disparaît quand le chargement est terminé'));
     await context.unroute('**/rest/v1/**');
+  }
+
+  step('Test 16 — « Créer la facture » reste bloqué jusqu’à la fin RÉELLE de la reconnaissance vocale');
+  {
+    await page.evaluate(() => { window.__dictation = 'trois sacs de riz à dix mille francs'; });
+    await page.goto(`${BASE}/#/new`); await page.waitForSelector('.mic-big');
+    await page.evaluate(() => { window.SpeechRecognition.prototype.stop = function () { setTimeout(() => { this.onerror?.({ error: 'network' }); this.onend?.(); }, 200); }; });
+    await page.click('.mic-big');
+    await page.waitForFunction(() => document.querySelector('.transcript')?.textContent.includes('trois'));
+    await page.click('.actions .btn:has-text("Pause")');
+    await page.waitForTimeout(700);
+    ok(await page.locator('#create-voice').isDisabled(), 'erreur pendant la reconnaissance : bouton jamais activé avec un résultat incomplet');
+    await page.evaluate(() => {
+      window.__dictation = 'trois sacs de riz à dix mille francs'; window.__spoken.length = 0;
+      // Les derniers mots arrivent APRÈS l'arrêt du micro (comme sur un vrai téléphone), 900 ms plus tard.
+      window.SpeechRecognition.prototype.stop = function () {
+        setTimeout(() => {
+          this.onresult?.({ resultIndex: 0, results: [Object.assign([{ transcript: ' et deux bidons d’huile à cinq mille francs' }], { isFinal: true })] });
+          this.onend?.();
+        }, 900);
+      };
+    });
+    await page.goto(`${BASE}/#/home`); await page.waitForSelector('.greet');
+    await page.goto(`${BASE}/#/new`); await page.waitForSelector('.mic-big');
+    await page.click('.mic-big');
+    await page.waitForFunction(() => document.querySelector('.transcript')?.textContent.includes('trois'));
+    ok(await page.locator('#create-voice').isDisabled(), 'pendant l’enregistrement : bouton désactivé');
+    await page.click('.actions .btn:has-text("Pause")'); // l'utilisateur arrête de parler
+    ok(await page.locator('#create-voice').isDisabled(), 'micro coupé mais reconnaissance en cours : bouton toujours désactivé');
+    await page.waitForTimeout(450);
+    ok(await page.locator('#create-voice').isDisabled(), 'encore désactivé en attendant les derniers résultats (pas de délai fixe)');
+    ok(await page.locator('#create-voice').click({ timeout: 300 }).then(() => false, () => true), 'un clic immédiat est impossible');
+    await page.waitForSelector('#create-voice:not([disabled])', { timeout: 5000 });
+    ok(await page.evaluate(() => document.querySelector('.transcript').textContent.includes('huile')), 'activé seulement quand le résultat final complet est arrivé (les derniers mots sont là)');
+    await page.click('#create-voice');
+    await page.waitForSelector('#client, .inv-card, .item-card', { timeout: 15000 });
+    await page.waitForTimeout(500);
+    const txt = await page.evaluate(() => document.body.innerText.toLowerCase());
+    ok(txt.includes('riz') && txt.includes('huile'), 'aucun produit perdu : riz ET huile (dits juste avant l’arrêt) sont dans la facture');
+  }
+
+  step('Test 17 — actions sensibles : petites, discrètes, protégées');
+  {
+    await page.goto(`${BASE}/#/profile`); await page.waitForSelector('[data-act="logout"]');
+    const sz = (sel) => page.locator(sel).first().boundingBox();
+    const lo = await sz('[data-act="logout"]'); const de = await sz('[data-act="delete-account"]'); const la = await sz('[data-act="logout-all"]');
+    ok(lo.width <= 40 && lo.height <= 40, `icône de déconnexion petite (${Math.round(lo.width)}×${Math.round(lo.height)})`);
+    ok(de.width <= 40 && de.height <= 40 && la.width <= 40, `icônes de suppression du compte / déconnexion générale petites (${Math.round(de.width)}×${Math.round(de.height)})`);
+    const label = (sel) => page.locator(sel).first().getAttribute('aria-label');
+    ok((await label('[data-act="logout"]')) !== (await label('[data-act="delete-account"]')), 'intitulés distincts : « Se déconnecter » ≠ « Supprimer mon compte »');
+    ok((await page.locator('[data-act="delete-account"] svg').innerHTML()) !== (await page.locator('[data-act="logout"] svg').innerHTML()), 'icônes différentes (sortie / compte barré)');
+
+    await page.click('[data-act="logout"]');
+    await page.waitForSelector('.sheet');
+    ok((await page.locator('.sheet h2').first().textContent()) === 'Se déconnecter ?', 'déconnexion : une seule confirmation, sans mention de suppression');
+    await page.locator('.sheet .btn.ghost, .sheet .btn.outline').first().click().catch(() => {});
+    await page.waitForTimeout(300);
+
+    const bobId = backend.state.users.get('bob@example.com').id;
+    await page.click('[data-act="delete-account"]');
+    await page.waitForSelector('[data-act="confirm"]');
+    ok(backend.state.profiles.has(bobId), 'un seul appui ne supprime pas le compte');
+    const keep = await sz('[data-act="keep"]'); const yes = await sz('[data-act="confirm"]');
+    ok(keep.height >= 44 && yes.height <= 40, 'le choix « garder » est grand, « supprimer » est petit');
+    ok((await page.evaluate(() => document.activeElement?.getAttribute('data-act'))) === 'keep', 'le focus est sur « garder »');
+    await page.click('[data-act="keep"]');
+    await page.waitForTimeout(300);
+    ok(backend.state.profiles.has(bobId) && (await page.locator('.sheet').count()) === 0, '« Non, garder » ferme la fenêtre : compte intact');
+    await page.click('[data-act="delete-account"]'); await page.waitForSelector('[data-act="confirm"]');
+    await page.click('[data-act="confirm"]'); // 1re validation
+    await page.waitForSelector('#hold-delete');
+    ok(backend.state.profiles.has(bobId), 'après la 1re validation, le compte existe encore (2e validation demandée)');
+    const hb = await page.locator('#hold-delete').boundingBox();
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2); await page.mouse.down(); await page.waitForTimeout(500); await page.mouse.up();
+    await page.waitForTimeout(300);
+    ok(backend.state.profiles.has(bobId) && (await page.locator('#hold-delete').count()) === 1, 'un appui bref sur le bouton rouge ne supprime rien');
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2); await page.mouse.down(); await page.waitForTimeout(3300);
+    await page.mouse.up();
+    await page.waitForTimeout(800);
+    ok(!backend.state.profiles.has(bobId), 'maintien prolongé du doigt : le compte est supprimé');
   }
 
   await browser.close();

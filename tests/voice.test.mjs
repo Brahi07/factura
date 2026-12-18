@@ -100,37 +100,28 @@ test('dictée : corrections apprises et cas dégradés', () => {
   assert.ok(none.warnings.includes('no_client'));
 });
 
-test('lecture vocale : script complet dans l\'ordre demandé', () => {
+test('lecture vocale : client puis un produit par phrase, sans numéro ni date ni introduction', () => {
   const inv = {
-    seller_name: 'Boutique Awa', number: 7, issued_on: '2026-11-12', client_name: 'Wedraogo Issa',
+    seller_name: 'Boutique Awa', number: 7, issued_on: '2026-11-12', client_name: 'Ibrahim',
     items: [
-      { name: 'Riz', qty: 2, unit: 'sacs', unit_price: 15000, amount: 30000 },
-      { name: 'Sachet 10 francs', qty: 1, unit: null, unit_price: 15000, amount: 15000 },
+      { name: 'clous', qty: 20, unit: 'paquet', unit_price: 2000, amount: 40000 },
+      { name: 'tôles', qty: 5, unit: null, unit_price: 3500, amount: 17500 },
+      { name: 'peinture', qty: 2, unit: 'pots', unit_price: 8000, amount: 16000 },
     ],
-    subtotal: 45000, discount: 5000, advance: 10000, total: 40000, balance: 30000,
+    subtotal: 73500, discount: 5000, advance: 10000, total: 68500, balance: 58500,
   };
-  const s = fr.invoiceScript(inv);
-  assert.deepEqual(s, [
-    'Bonjour. Vous avez reçu une facture.',
-    'De la part de Boutique Awa.',
-    'Facture numéro sept.',
-    'Établie le douze novembre deux mille vingt-six.',
-    'Client : Wedraogo Issa.',
-    'Cette facture contient deux produits.',
-    'Premier produit : Riz. Quantité : deux sacs. Prix unitaire : quinze mille francs. Montant : trente mille francs.',
-    'Deuxième produit : Sachet dix francs. Quantité : un. Prix unitaire : quinze mille francs. Montant : quinze mille francs.',
-    'Le sous-total est de quarante-cinq mille francs. Une réduction de cinq mille francs est accordée.',
-    'Le montant total à payer est de quarante mille francs CFA.',
-    'Une avance de dix mille francs a déjà été payée.',
-    'Il reste trente mille francs à payer.',
+  assert.deepEqual(fr.invoiceScript(inv), [
+    'Client : Ibrahim.',
+    'vingt paquets de clous à deux mille francs l’unité, total quarante mille francs.',
+    'cinq tôles à trois mille cinq cents francs l’unité, total dix-sept mille cinq cents francs.',
+    'deux pots de peinture à huit mille francs l’unité, total seize mille francs.',
   ]);
 });
 
 test('lecture vocale : informations absentes non inventées', () => {
   const s = fr.invoiceScript({ number: 0, items: [{ name: 'Riz', qty: 1, unit_price: 100, amount: 100 }], total: 100 }, { perspective: 'own' });
-  assert.equal(s[0], 'Bonjour. Voici votre facture.');
-  assert.ok(!s.some((l) => l.includes('De la part')));
-  assert.ok(!s.some((l) => l.includes('Facture numéro')));
-  assert.ok(!s.some((l) => l.includes('avance')));
-  assert.equal(s.at(-1), 'Le montant total à payer est de cent francs CFA.');
+  assert.equal(s.length, 1);
+  assert.ok(!s.some((l) => /Client|Bonjour|De la part|Facture numéro|avance|montant total/i.test(l)));
+  assert.equal(fr.invoiceScript({ client_name: 'Awa', items: [] }).join('|'), 'Client : Awa.');
+  assert.deepEqual(fr.invoiceScript({ items: [{ name: 'sel', qty: 2 }] }), ['deux sels.']); // pas de prix inventé
 });

@@ -38,6 +38,76 @@ function unitWords(unit) {
   return UNIT_WORDS[k] || spokenText(unit);
 }
 
+
+// ---------------------------------------------------------------------------
+// Lecture d'une facture : accord simple des mots avec la quantité (« un sac », « vingt sacs », « une tôle »).
+// ---------------------------------------------------------------------------
+const KEEP_S = new Set(['bois', 'pois', 'mois', 'tas', 'gaz', 'riz', 'nez', 'pas', 'repas', 'matelas', 'fois', 'souris', 'puits', 'corps',
+  'temps', 'poids', 'dos', 'os', 'fils', 'prix', 'colis', 'pays', 'tapis', 'cas', 'bras', 'bas', 'jus', 'vis', 'ananas', 'radis', 'maïs', 'bus']);
+const AL_PLURAL = { canal: 'canaux', bocal: 'bocaux', journal: 'journaux', signal: 'signaux', cheval: 'chevaux', local: 'locaux' };
+const AL_SINGULAR = Object.fromEntries(Object.entries(AL_PLURAL).map(([a, b]) => [b, a]));
+const FEMININE = new Set(['tôle', 'boîte', 'pièce', 'douzaine', 'bouteille', 'planche', 'brique', 'barre', 'vis', 'peinture', 'bobine',
+  'lampe', 'ampoule', 'serrure', 'clé', 'pile', 'cuvette', 'casserole', 'marmite', 'assiette', 'tasse', 'chaise', 'table', 'chemise',
+  'chaussure', 'robe', 'natte', 'bâche', 'corde', 'chaîne', 'poignée', 'charnière', 'tuile', 'dalle', 'poutre', 'porte', 'fenêtre',
+  'canette', 'cartouche', 'paire', 'botte', 'caisse', 'cagette', 'pâte', 'farine', 'huile', 'sauce', 'tomate', 'tige', 'plaque', 'latte',
+  'grille', 'brouette', 'pelle', 'pioche', 'machette', 'houe', 'lime', 'scie', 'truelle', 'bassine', 'bâche', 'vitre', 'glace', 'carte',
+  'feuille', 'ramette', 'unité', 'boule', 'bougie', 'allumette', 'cigarette', 'savonnette', 'lessive', 'poudre', 'crème', 'gomme']);
+
+function pluralWord(w) {
+  const l = w.toLowerCase();
+  if (/[sxz]$/.test(l)) return w;
+  if (AL_PLURAL[l]) return AL_PLURAL[l];
+  if (/eau$/.test(l)) return `${w}x`;
+  return `${w}s`;
+}
+function singularWord(w) {
+  const l = w.toLowerCase();
+  if (KEEP_S.has(l) || !/s$|x$/.test(l)) return w;
+  if (AL_SINGULAR[l]) return AL_SINGULAR[l];
+  if (/eaux$/.test(l)) return w.slice(0, -1);
+  if (/(ss|is|us|os)$/.test(l) || l.length <= 3 || /x$/.test(l)) return w;
+  return w.slice(0, -1);
+}
+/** Met le premier mot au pluriel (quantité ≥ 2) ou au singulier (quantité < 2). */
+function agreeFirstWord(text, qty) {
+  const m = /^(\S+)(.*)$/s.exec(String(text || '').trim());
+  if (!m) return '';
+  return `${Number(qty) >= 2 ? pluralWord(m[1]) : singularWord(m[1])}${m[2]}`;
+}
+const isFeminine = (word) => FEMININE.has(singularWord(String(word || '').trim().split(/\s+/)[0] || '').toLowerCase());
+
+/** « 20 paquets de clous à 2 000 francs l'unité, total 40 000 francs. » — uniquement avec les données réelles. */
+function itemSentence(it) {
+  const name = spokenText(it.name);
+  const unitRaw = String(it.unit || '').trim();
+  const qtyNum = Number(it.qty);
+  const hasQty = Number.isFinite(qtyNum) && qtyNum > 0;
+  const q = hasQty ? qtyNum : 1;
+  let unit = unitRaw ? unitWords(unitRaw) : '';
+  if (!name && !unit) return '';
+  let noun; // le mot sur lequel porte l'accord (unité si elle existe, sinon nom du produit)
+  let label;
+  if (unit && name && name.toLowerCase().startsWith(unit.toLowerCase())) unit = '';
+  if (unit) {
+    unit = agreeFirstWord(unit, q);
+    noun = unit;
+    label = name ? `${unit} ${VOWEL.test(name) ? 'd’' : 'de '}${name}`.replace('d’ ', 'd’') : unit;
+  } else {
+    label = agreeFirstWord(name, q);
+    noun = label;
+  }
+  let qtyWords = hasQty ? quantityToSpeechFr(qtyNum) : '';
+  if (qtyWords && Number.isInteger(qtyNum) && /(^|[ -])un$/.test(qtyWords) && isFeminine(noun)) qtyWords = qtyWords.replace(/un$/, 'une');
+  const price = Number(it.unit_price);
+  const hasPrice = it.unit_price !== null && it.unit_price !== undefined && it.unit_price !== '' && Number.isFinite(price);
+  let amount = Number(it.amount);
+  if (!Number.isFinite(amount) || it.amount === null || it.amount === undefined) amount = hasPrice && hasQty ? Math.round(qtyNum * price) : NaN;
+  const parts = [`${qtyWords} ${label}`.trim()];
+  if (hasPrice) parts[0] += ` à ${amountToSpeechFr(price)} l’unité`;
+  if (Number.isFinite(amount)) parts.push(`total ${amountToSpeechFr(amount)}`);
+  return `${parts.join(', ')}.`;
+}
+
 // ---------------------------------------------------------------------------
 // Confirmation vocale d'un brouillon : phrases COURTES, mots simples, nombres en toutes lettres à l'oral.
 // Chaque phrase existe en deux versions : `show` (chiffres, pour l'écran) et `say` (lettres, pour la voix).
@@ -153,48 +223,16 @@ export default {
   spokenText,
 
   /**
-   * Construit la liste de phrases lues pour une facture.
+   * Lecture d'une facture : « Client : X. » puis UNE phrase par produit (quantité, unité, prix unitaire, total).
+   * Pas de numéro, de date, de références, d'introduction ni de conclusion. Rien n'est inventé.
    * @param {object} inv  facture (ligne `invoices` ou instantané de message)
-   * @param {{ perspective?: 'received'|'own' }} [opts]
    * @returns {string[]}
    */
-  invoiceScript(inv, opts = {}) {
+  invoiceScript(inv) {
     const lines = [];
-    const items = Array.isArray(inv.items) ? inv.items : [];
-
-    lines.push(opts.perspective === 'own' ? 'Bonjour. Voici votre facture.' : 'Bonjour. Vous avez reçu une facture.');
-
-    const seller = spokenText(inv.seller_name);
-    if (seller) lines.push(`De la part de ${seller}.`);
-    if (Number(inv.number) > 0) lines.push(`Facture numéro ${toWordsFr(Number(inv.number))}.`);
-    const date = spokenDate(inv.issued_on);
-    if (date) lines.push(`Établie le ${date}.`);
     const client = spokenText(inv.client_name);
     if (client) lines.push(`Client : ${client}.`);
-
-    lines.push(`Cette facture contient ${items.length === 1 ? 'un produit' : `${toWordsFr(items.length)} produits`}.`);
-
-    items.forEach((it, idx) => {
-      const unit = unitWords(it.unit);
-      const qty = quantityToSpeechFr(it.qty);
-      lines.push(
-        `${ordinal(idx + 1)} : ${spokenText(it.name)}. `
-        + `Quantité : ${qty}${unit ? ` ${unit}` : ''}. `
-        + `Prix unitaire : ${amountToSpeechFr(it.unit_price)}. `
-        + `Montant : ${amountToSpeechFr(it.amount)}.`);
-    });
-
-    const discount = Number(inv.discount) || 0;
-    const advance = Number(inv.advance) || 0;
-    if (discount > 0) {
-      lines.push(`Le sous-total est de ${amountToSpeechFr(inv.subtotal)}. Une réduction de ${amountToSpeechFr(discount)} est accordée.`);
-    }
-    lines.push(`Le montant total à payer est de ${amountToSpeechFr(inv.total).replace(/ francs?$/, (m) => `${m} CFA`)}.`);
-    if (advance > 0) {
-      lines.push(`Une avance de ${amountToSpeechFr(advance)} a déjà été payée.`);
-      const balance = Number(inv.balance) || 0;
-      lines.push(balance > 0 ? `Il reste ${amountToSpeechFr(balance)} à payer.` : 'La facture est entièrement payée.');
-    }
+    (Array.isArray(inv.items) ? inv.items : []).forEach((it) => { const l = itemSentence(it); if (l) lines.push(l); });
     return lines;
   },
 

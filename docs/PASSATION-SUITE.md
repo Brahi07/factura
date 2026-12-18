@@ -2,6 +2,9 @@
 
 Lire d'abord `docs/PASSATION.md` (règles : build, tests, jamais de migration ni de déploiement sans accord du propriétaire) puis `docs/OPTIMISATION-VOIX.md`.
 
+## MISE À JOUR (session 3, 17/12/2026)
+Voir `docs/ACCESSIBILITE-LECTURE.md` (lecture simplifiée, barre circulaire, dictée fiable, actions sensibles). Code poussé sur GitHub `main` (déploiement Vercel automatique).
+
 ## MISE À JOUR (fin de session 2)
 ECHO PIPER en pause (`TTS_URL: ''`). Performance : voir `docs/OPTIMISATION-PERF.md`. Le code a été mis en production par déploiement direct Vercel (fichiers) — **il n'est PAS sur GitHub** : copier le contenu du zip dans le dépôt `Brahi07/factura` et pousser sur `main`, sinon le prochain push GitHub écrasera ces changements.
 
